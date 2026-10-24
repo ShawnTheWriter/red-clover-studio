@@ -19,7 +19,7 @@
 
 import { BaseDriver } from "./base.js";
 import { FalDriver } from "./fal.js";
-import { videoModel, finishModel } from "../rates.js";
+import { videoModel, finishModel, imageModel } from "../rates.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -114,6 +114,50 @@ export class AtlasDriver extends BaseDriver {
     if (!id) throw new Error(`Atlas submit returned no prediction id: ${JSON.stringify(out).slice(0, 300)}`);
     return { jobId: id, statusUrl: `${this.base}/model/prediction/${id}`, responseUrl: null, ...uploaded };
   }
+
+  // ---------- still images (GPT Image 2, Seedream 5 Pro, Flux 3; 2026-10-24) ----------
+  // POST /model/generateImage -> { data: { id } }, then the same prediction poll as
+  // video. Images take seconds to a minute, so this blocks and downloads, the same
+  // shape as fal's and Gemini's image calls. Field names per model come from the
+  // row's `atlas` settings in rates.js (references: `images` or `reference_images`).
+  async #runImage({ prompt, referenceImages = [], outPath, modelId, fmt }) {
+    if (!this.key) throw new Error("ATLAS_API_KEY not set");
+    const m = imageModel(modelId) || {};
+    const a = m.atlas;
+    if (!a) throw new Error(`${modelId} has no Atlas settings in rates.js`);
+    const vertical = fmt !== "16:9";
+    const body = { model: referenceImages.length ? a.edit : a.generate, prompt, ...(a.fixed || {}) };
+    if (a.sizeField && a.size) body[a.sizeField] = vertical ? a.size.portrait : a.size.landscape;
+    if (a.aspectField) body[a.aspectField] = vertical ? "9:16" : "16:9";
+    if (referenceImages.length) {
+      const urls = [];
+      for (const p of referenceImages.slice(0, m.maxRefs || 10)) urls.push(await this.uploadFile(await local.prepareReference(p, 1536, 2.5)));
+      body[a.refField || "images"] = urls;
+    }
+    const res = await this.fetch(`${this.base}/model/generateImage`, { method: "POST", headers: this.headers({ "content-type": "application/json" }), body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(`Atlas image submit failed: ${res.status} ${await res.text()}`);
+    const out = await res.json();
+    const id = out && out.data && out.data.id;
+    if (!id) throw new Error(`Atlas image submit returned no prediction id: ${JSON.stringify(out).slice(0, 300)}`);
+    const deadline = Date.now() + (this.config.imageTimeoutMs || 240000);
+    for (;;) {
+      if (Date.now() > deadline) throw new Error("Atlas image timed out after 4 minutes");
+      const r = await this.fetch(`${this.base}/model/prediction/${id}`, { headers: this.headers() });
+      if (!r.ok) throw new Error(`Atlas image status failed: ${r.status} ${await r.text()}`);
+      const d = ((await r.json()) || {}).data || {};
+      const st = String(d.status || "").toLowerCase();
+      if (st === "completed" || st === "succeeded") {
+        const url = (d.outputs || [])[0];
+        if (!url) throw new Error(`Atlas image: completed but no output — ${JSON.stringify(d).slice(0, 300)}`);
+        await local.download(typeof url === "string" ? url : url.url, outPath);
+        return { path: outPath, meta: { model: body.model, predictionId: id } };
+      }
+      if (st === "failed" || st === "error" || st === "timeout") throw new Error(`Atlas image failed: ${d.error || st}`);
+      await new Promise((ok) => setTimeout(ok, this.config.pollMs ?? 2000));
+    }
+  }
+  async generateImage({ prompt, outPath, modelId, fmt }) { return this.#runImage({ prompt, outPath, modelId, fmt }); }
+  async editImage({ prompt, referenceImages = [], outPath, modelId, fmt }) { return this.#runImage({ prompt, referenceImages, outPath, modelId, fmt }); }
 
   // Upscale a finished clip (Atlas's own and BytePlus's video upscalers). The clip is
   // uploaded like any other input. fps is sent so BytePlus bills the 30 fps tier.

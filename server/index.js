@@ -38,6 +38,8 @@ import * as pricewatch from "./pricewatch.js";
 import * as roomtone from "./roomtone.js";
 import * as soundcut from "./soundcut.js";
 import * as sfx from "./sfx.js";
+import * as coverage from "./coverage.js";
+import { sanitizeMarks, repropose, applySetupPatch, customSetup, approvalState, shotFieldsForSetup, applyClaudeCoverage, staleSetups } from "../shared/coverage.js";
 import { SUGGESTED_ROOT, SETTINGS_FILE, writeSettings } from "./settings.js";
 import { SIZES, LENSES, ANGLES, MOVES, DELIVERY, TREATMENTS } from "../shared/grammar.js";
 
@@ -783,6 +785,223 @@ r.post("/api/episode/take/upload", async ({ query, body }) => {
 // episode's 02_assets/reference_video/, measured on arrival (the models have
 // per-clip and combined length limits), and sent only when switched on and
 // the chosen model takes reference video (rates.js refVideo).
+// ---------- coverage generator (build step 1: an existing room) ----------
+// See server/coverage.js. Renders are local Blender runs: free, no ledger.
+r.get("/api/coverage/blender", async ({ query }) => coverage.blenderInfo({ refresh: query.get("refresh") === "1" }));
+r.post("/api/coverage/blender", async ({ body, req }) => { requireUI(req); return coverage.setBlenderPath(String(body.path || "").trim()); });
+r.get("/api/coverage/job", async ({ query }) => coverage.jobStatus(query.get("id")));
+r.get("/api/episode/coverage/rooms", async ({ query }) => ({ rooms: await coverage.listRooms(query.get("dir")), poses: coverage.POSES }));
+// Start (or restart) coverage for a shot from a room and one of its presets.
+// Earlier renders stay listed: their files are on disk.
+r.post("/api/episode/coverage/start", async ({ body }) => {
+  const room = await coverage.getRoom(body.dir, body.roomId);
+  return edit(body.dir, (ep) => {
+    const shot = ep.shots.find((s) => s.id === body.shotId);
+    if (!shot) throw Object.assign(new Error("shot not found"), { status: 404 });
+    // The shot's character cards (and its 2D blocking) seed "__shot" starts.
+    const chars = (shot.refs || []).map((id) => ep.assets.find((a) => a.id === id)).filter((a) => a && a.type === "character").map((a) => ({ key: a.id, name: a.name }));
+    shot.coverage = { ...coverage.startFromRoom(room, body.presetId, { chars, blocking: shot.blocking }), renders: (shot.coverage && shot.coverage.renders) || [], pages: (shot.coverage && shot.coverage.pages) || [] };
+    return shot.coverage;
+  });
+});
+// Flip the side of the line (re-proposes every setup) or re-propose as is.
+r.post("/api/episode/coverage/propose", async ({ body }) => {
+  const ep0 = await store.loadEpisode(body.dir);
+  const s0 = ep0.shots.find((s) => s.id === body.shotId);
+  if (!s0 || !s0.coverage) throw Object.assign(new Error("this shot has no coverage set up"), { status: 404 });
+  const room = await coverage.getRoom(body.dir, s0.coverage.roomId);
+  return edit(body.dir, (ep) => {
+    const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
+    if (body.side === 1 || body.side === -1) cov.side = body.side;
+    cov.setups = repropose(room, cov, coverage.POSES);
+    return cov;
+  });
+});
+// Step 2: the marks (place, pose, facing, eyeline). Auto setups follow them;
+// hand-placed ones (step 3) stay. One edit, so one ⌘Z.
+r.post("/api/episode/coverage/marks", async ({ body }) => {
+  const ep0 = await store.loadEpisode(body.dir);
+  const s0 = ep0.shots.find((s) => s.id === body.shotId);
+  if (!s0 || !s0.coverage || !s0.coverage.roomId) throw Object.assign(new Error("this shot has no coverage set up"), { status: 404 });
+  const room = await coverage.getRoom(body.dir, s0.coverage.roomId);
+  return edit(body.dir, (ep) => {
+    const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
+    cov.marks = sanitizeMarks(room, body.marks, coverage.POSES);
+    cov.setups = repropose(room, cov, coverage.POSES);
+    return cov;
+  });
+});
+// Step 3: move a camera / its aim, lens, heights (it stops following the
+// proposal), reset it to the proposal, add or remove a camera of your own.
+async function coverageRoomOf(dir, shotId) {
+  const ep0 = await store.loadEpisode(dir);
+  const s0 = ep0.shots.find((s) => s.id === shotId);
+  if (!s0 || !s0.coverage || !s0.coverage.roomId) throw Object.assign(new Error("this shot has no coverage set up"), { status: 404 });
+  return coverage.getRoom(dir, s0.coverage.roomId);
+}
+r.post("/api/episode/coverage/setup", async ({ body }) => {
+  const room = await coverageRoomOf(body.dir, body.shotId);
+  return edit(body.dir, (ep) => {
+    const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
+    if (body.add) {
+      const from = cov.setups.find((s) => s.id === body.from) || cov.setups[0];
+      const s = customSetup(cov.setups, from);
+      cov.setups.push(s);
+      return s;
+    }
+    const i = cov.setups.findIndex((s) => s.id === body.setupId);
+    if (i < 0) throw Object.assign(new Error("setup not found"), { status: 404 });
+    if (body.remove) {
+      if (cov.setups[i].kind !== "custom") throw Object.assign(new Error("only your own cameras can be removed; reset a proposed one instead"), { status: 400 });
+      return cov.setups.splice(i, 1)[0];
+    }
+    if (body.reset) {
+      const fresh = repropose(room, { ...cov, setups: [] }, coverage.POSES).find((s) => s.id === body.setupId);
+      if (!fresh) throw Object.assign(new Error("this camera has no proposal to go back to"), { status: 400 });
+      cov.setups[i] = fresh;
+      return fresh;
+    }
+    cov.setups[i] = { ...applySetupPatch(room, cov.setups[i], body.patch || {}), approved: null };
+    return cov.setups[i];
+  });
+});
+// Approve a setup's CURRENT render (or take the approval back).
+r.post("/api/episode/coverage/approve", async ({ body }) =>
+  edit(body.dir, (ep) => {
+    const cov = ep.shots.find((s) => s.id === body.shotId)?.coverage;
+    const s = cov && cov.setups.find((x) => x.id === body.setupId);
+    if (!s) throw Object.assign(new Error("setup not found"), { status: 404 });
+    if (!body.approved) { s.approved = null; return s; }
+    const st = approvalState(cov, s);
+    if (!st.latest) throw Object.assign(new Error("render this setup before approving it"), { status: 400 });
+    if (!st.current) throw Object.assign(new Error("this setup changed since its render: re-render it, then approve"), { status: 400 });
+    s.approved = { version: st.latest.version, at: new Date().toISOString() };
+    return s;
+  }));
+// Approved setups → new shots right after the source shot, in setup order.
+// Each gets the layout render as an UNAPPROVED storyboard frame (copied into
+// 03_storyboard/ so every picker sees it), the source shot's scene, place and
+// references, camera fields from the setup, and a record of where it came from.
+// One edit: one ⌘Z removes them all. A setup already made into a shot that
+// still exists is skipped.
+r.post("/api/episode/coverage/make-shots", async ({ body }) => {
+  const ep0 = await store.loadEpisode(body.dir);
+  const src0 = ep0.shots.find((s) => s.id === body.shotId);
+  if (!src0 || !src0.coverage) throw Object.assign(new Error("this shot has no coverage set up"), { status: 404 });
+  const cov0 = src0.coverage;
+  const todo = cov0.setups.filter((s) => approvalState(cov0, s).approved && !(s.madeShotId && ep0.shots.some((x) => x.id === s.madeShotId)));
+  if (!todo.length) throw Object.assign(new Error("no approved setups waiting to become shots"), { status: 400 });
+  const copies = {};
+  for (const s of todo) {
+    const st = approvalState(cov0, s);
+    const lay = st.latest.setups[s.id].files.layout;
+    const name = `coverage_${body.shotId}_${s.id}_${st.latest.version}.png`;
+    await fs.copyFile(store.safeResolve(lay), store.safeResolve(body.dir, "03_storyboard", name));
+    copies[s.id] = path.join(body.dir, "03_storyboard", name);
+  }
+  return edit(body.dir, (ep) => {
+    const src = ep.shots.find((s) => s.id === body.shotId);
+    const cov = src.coverage;
+    let at = ep.shots.indexOf(src) + 1;
+    while (at < ep.shots.length && ep.shots[at].coverageFrom && ep.shots[at].coverageFrom.shotId === src.id) at += 1;
+    const made = [];
+    for (const s of cov.setups) {
+      if (!todo.some((t) => t.id === s.id)) continue;
+      const st = approvalState(cov, s);
+      const rec = st.latest.setups[s.id];
+      const f = shotFieldsForSetup(s);
+      const beat = newBeat({ role: "start", keyframe: true, desc: rec.line, frame: { path: copies[s.id], approved: false, driver: "blender", model: "coverage layout", generatedAt: new Date().toISOString() } });
+      const shot = newShot({
+        sceneId: src.sceneId, sceneNum: src.sceneNum, intext: src.intext, loc: src.loc, time: src.time,
+        location: src.location, lighting: src.lighting, atmos: src.atmos, subjects: src.subjects, action: src.action,
+        refs: [...(src.refs || [])], label: s.name, ...f, beats: [beat],
+        notes: `From coverage of shot ${src.sceneNum}${src.shotCode} (setup ${s.id[0]}, ${st.latest.version}). ${rec.line}`,
+      });
+      shot.coverageFrom = { shotId: src.id, setupId: s.id, version: st.latest.version, files: rec.files, line: rec.line, wideLine: rec.wideLine || null, roomId: cov.roomId };
+      ep.shots.splice(at, 0, shot); at += 1;
+      s.madeShotId = shot.id;
+      made.push(shot.id);
+    }
+    renumberScene(ep.shots, src.sceneNum);
+    return { made: made.map((id) => { const x = ep.shots.find((y) => y.id === id); return { id, code: `${x.sceneNum}${x.shotCode}`, label: x.label }; }) };
+  });
+});
+// Step 3b: ask Claude to rearrange people and cameras. Paid (ledger, per shot);
+// the answer is kept on the episode as a PROPOSAL until accepted or discarded.
+r.post("/api/episode/claude/coverage", async ({ body }) => {
+  const room = await coverageRoomOf(body.dir, body.shotId);
+  const r = await llm.rearrangeCoverage(body.dir, { shotId: body.shotId, message: body.message, room, poses: coverage.POSES, withRenders: !!body.withRenders, llm: body.llm });
+  const ep = await store.loadEpisode(body.dir);
+  const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
+  const p = applyClaudeCoverage(room, cov, r.data, coverage.POSES);
+  const kept = {
+    turns: [...r.turns, { role: "creator", text: String(body.message).trim() }, { role: "claude", text: r.data.reply }].slice(-20),
+    lastExpect: r.lastExpect,
+    proposal: { ...p, expect: r.data.expect || [], reply: r.data.reply, notes: r.data.notes || [], usd: r.usd, model: r.model, at: new Date().toISOString(), basedOn: JSON.stringify({ m: cov.marks, s: cov.setups.map((x) => [x.id, x.pos, x.target, x.lens]), side: cov.side }) },
+  };
+  await llm.keepResult(body.dir, "coverage", body.shotId, kept);
+  return { ...kept, ledger: jobs.ledgerState(await store.loadEpisode(body.dir)) };
+});
+// Accept (one ⌘Z) or discard Claude's proposal. Accepting refuses when the
+// coverage changed after Claude answered, so nothing newer is overwritten.
+// After an accept, the cameras whose renders are out of date are rendered
+// (free, local) so Claude's expectations can be checked against them; the
+// expectations are kept as `lastExpect` for the check and the next message.
+r.post("/api/episode/coverage/proposal", async ({ body }) => {
+  if (body.action === "discard") {
+    const ep = await store.loadEpisode(body.dir);
+    const kept = ((ep.claude || {}).coverage || {})[body.shotId];
+    if (kept) await llm.keepResult(body.dir, "coverage", body.shotId, { ...kept, proposal: null });
+    return { ok: true };
+  }
+  return edit(body.dir, (ep) => {
+    const kept = ((ep.claude || {}).coverage || {})[body.shotId];
+    const p = kept && kept.proposal;
+    if (!p) throw Object.assign(new Error("no proposal from Claude to accept"), { status: 404 });
+    const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
+    const now = JSON.stringify({ m: cov.marks, s: cov.setups.map((x) => [x.id, x.pos, x.target, x.lens]), side: cov.side });
+    if (now !== p.basedOn) throw Object.assign(new Error("the coverage changed after Claude answered: discard this proposal and ask again"), { status: 409 });
+    cov.marks = p.marks; cov.setups = p.setups; cov.side = p.side;
+    kept.lastExpect = { expect: p.expect || [], reply: p.reply, at: new Date().toISOString() };
+    kept.proposal = null;
+    return cov;
+  }).then(async (cov) => {
+    if (body.render === false) return { coverage: cov, job: null };
+    const ids = staleSetups(cov);
+    if (!ids.length) return { coverage: cov, job: null };
+    try { return { coverage: cov, job: await coverage.startRender(body.dir, body.shotId, { only: ids }) }; }
+    catch (e) { return { coverage: cov, job: null, renderNote: `Not rendered: ${e.message}` }; }
+  });
+});
+// Step 4: the ChatGPT hand-off package for a shot made from coverage. GET shows
+// it (images + prompt), POST writes it to 04_video_prompts/keyframe_handoff/.
+r.get("/api/episode/coverage/handoff", async ({ query }) =>
+  coverage.handoff(query.get("dir"), query.get("shotId"), { chars: query.get("chars") != null ? query.get("chars").split(",").filter(Boolean) : null }));
+r.post("/api/episode/coverage/handoff", async ({ body }) =>
+  coverage.exportHandoff(body.dir, body.shotId, { chars: Array.isArray(body.chars) ? body.chars : null }));
+// Step 4 part 2: storyboard pages (composed in the browser) + the Seedance prompt.
+r.post("/api/episode/coverage/pages/start", async ({ body }) => coverage.pagesStart(body.dir, body.shotId));
+r.post("/api/episode/coverage/pages/page", async ({ query, body }) =>
+  coverage.pagesSavePage(query.get("dir"), query.get("shotId"), query.get("version"), query.get("n"), body && body.raw));
+r.post("/api/episode/coverage/pages/finish", async ({ body }) =>
+  coverage.pagesFinish(body.dir, body.shotId, { version: body.version, prompt: body.prompt, panels: body.panels }));
+// Step 4 part 3: generate the keyframe from the hand-off on a connected service.
+// GET: the keyframe families (usable or "needs <service>"), the route and price
+// for the pick. POST: one image, charged to the shot, listed on the shot.
+r.get("/api/episode/coverage/keyframe/quote", async ({ query }) => {
+  const ready = (driver) => { const d = jobs.drivers[driver]; return !!(d && d.status().ready); };
+  const { imageFamilies } = await import("./rates.js");
+  return { families: imageFamilies(ready), ...jobs.quoteCoverageKeyframe(query.get("dir"), query.get("modelId")), ledger: jobs.ledgerState(await store.loadEpisode(query.get("dir"))) };
+});
+r.post("/api/episode/coverage/keyframe", async ({ body }) => {
+  const h = await coverage.handoff(body.dir, body.shotId, { chars: Array.isArray(body.chars) ? body.chars : null });
+  const ep = await store.loadEpisode(body.dir);
+  const shot = ep.shots.find((s) => s.id === body.shotId);
+  return jobs.generateCoverageKeyframe({ dir: body.dir, shotId: body.shotId, modelId: body.modelId, images: h.images.map((i) => i.path), prompt: h.prompt, setupId: shot.coverageFrom.setupId });
+});
+r.post("/api/episode/coverage/render", async ({ body }) =>
+  coverage.startRender(body.dir, body.shotId, { only: Array.isArray(body.only) && body.only.length ? body.only : null, final: !!body.final }));
+
 r.post("/api/episode/refvideo/upload", async ({ query, body }) => {
   if (!body || !body.raw || !body.raw.length) throw Object.assign(new Error("no file data in upload"), { status: 400 });
   const dir = query.get("dir");

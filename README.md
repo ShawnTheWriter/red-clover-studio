@@ -20,8 +20,12 @@ sound, and a timeline you can finish in DaVinci Resolve.
 
 </details>
 
+**Coverage Generator (2:39):** one shot in, every angle out. Every button, in order.
+
+[![Watch the Coverage Generator walkthrough](docs/coverage-poster.jpg)](https://github.com/ShawnTheWriter/red-clover-studio/releases/download/v0.1.0-alpha/red-clover-studio-coverage-generator.mp4)
+
 > **Alpha.** Built for one filmmaker's real production and now shared. It works, it's tested
-> (600+ automated checks), and it has rough edges. macOS is the only system tested so far.
+> (1,000+ automated checks), and it has rough edges. macOS is the only system tested so far.
 
 ## Easiest way to install (Mac, no Terminal needed)
 
@@ -96,6 +100,22 @@ Every shot on one contact sheet, scene by scene, with a running count of boards 
 Each shot can have a single keyframe or a first and last frame. Generate a few stills, pick your
 start and end, or upload your own. Add reference images, or a reference video (Blender previs,
 grey-box, an earlier take) to steer the camera.
+
+### 4b. Coverage: every angle of one shot
+
+![Coverage Generator](docs/tour/04b-coverage.jpg)
+
+Pick a shot and press **Generate coverage**. The app places the people in a real room and proposes
+the standard set: a two-shot, an over-the-shoulder each way and a single on each person, all on one
+side of the 180° line. Drag people and cameras on the floor plan, change pose, lens and height, add
+angles of your own, or describe a change in words and let Claude propose it on the plan. **Render
+all** draws every angle in Blender on your own computer (free): a mannequin layout, an empty plate,
+a room map, and a camera line Blender measured (which wall it faces, what sits at frame left and
+right). Approve the angles you want and **Make shots** turns each one into a new shot. From there,
+each shot's **Keyframe** step builds a reference package and a prompt from the render: take it to
+ChatGPT, or generate here with GPT Image 2, Flux 3 or Seedream 5 Pro through whichever of Atlas,
+Sume or fal you have connected. Or make **storyboard pages** for Seedance. The sample series comes
+with one room to try it on. Needs [Blender](https://www.blender.org) 4.2 or newer.
 
 ### 5. Takes, priced before you click
 
@@ -179,7 +199,9 @@ resets.
 ## Install
 
 You need **macOS**, **[Node.js 22 or newer](https://nodejs.org)** and
-**[ffmpeg](https://ffmpeg.org)** (`brew install ffmpeg`).
+**[ffmpeg](https://ffmpeg.org)** (`brew install ffmpeg`). For the Coverage Generator, also
+**[Blender](https://www.blender.org) 4.2 or newer** (free; the app finds it in Applications, or set
+its path in the Coverage screen).
 
 ```bash
 git clone https://github.com/ShawnTheWriter/red-clover-studio.git
@@ -203,9 +225,10 @@ shows their last four characters.
 | [Atlas Cloud](https://www.atlascloud.ai) | Seedance 2.5 (including 480p drafts and 1080p finish) and Seedance 2.0 Fast/Mini at Atlas's prices | Optional |
 | [Sume](https://sume.com) | Seedance 2.5 / 2.0 (Standard, Fast, Mini) and MiniMax H3 / H3 Max at wholesale prices (per output second). Its price list is public, so promos show up in quotes and the cheapest route | Optional |
 | [Comfy Router](https://comfy.org/platform/router/) | MiniMax H3, Seedance 2.5 and Nano Banana stills through Comfy's partner-model API (see below) | Optional |
+| Atlas Cloud, Sume or fal | Coverage keyframes: GPT Image 2, Flux 3, Seedream 5 Pro (any one service is enough) | Optional |
 | [Google Gemini](https://aistudio.google.com/apikey) | Storyboard and vault images (Nano Banana) | Recommended |
 | [ElevenLabs](https://elevenlabs.io) | Character voices | Optional |
-| [Anthropic](https://console.anthropic.com) or [OpenRouter](https://openrouter.ai) | Claude helpers (shot lists, holds, prompts) | Optional |
+| [Anthropic](https://console.anthropic.com) or [OpenRouter](https://openrouter.ai) | Claude helpers (shot lists, holds, prompts, rearranging coverage) | Optional |
 
 Without any keys you can still write, board with your own images, import clips you already have,
 cut and export.
@@ -271,6 +294,9 @@ Library → + Remaster from a Resolve cut.
   finish and the Atlas Seedance 2.0 rows are in that group.
 - Whether Atlas's content filter accepts realistic faces on Seedance 2.0 is untested; it accepts them on 2.5.
 - Sume: a frames take has been run and billed exactly at the quote. Reference mode (and whether its filter accepts realistic faces) is still untested, and Sume's Kling and Wan models are not in the app yet.
+- Coverage Generator: rooms are hand-made data files for now (one comes with the sample); a room
+  builder and room packs are not built yet. Some image models still close a door the room has open.
+  Camera moves (Blender move → reference video) are planned, not built.
 - Modules (reusable shot recipes, previz and looks, shareable with other creators) have their
   places in the app but are not built yet.
 

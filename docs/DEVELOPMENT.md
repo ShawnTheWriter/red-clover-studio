@@ -214,6 +214,22 @@ the skill's `reference/production-desk-app.md`:
   what Generate sends; image prompts live only in the storyboard picker.
 - **Stability**: no more page stutter while a take generates; open shots stay open.
 
+## Coverage Generator (Oct 2026)
+
+- `shared/coverage.js` (browser + server): the proposal (two-shot, OTS both ways, singles, one side
+  of the line), marks and poses, hand edits, approval (an approval holds only for the render it was
+  given on), camera lines from Blender's measurement, applying and diffing Claude's proposals,
+  keyframe hand-off text, storyboard-page panels.
+- `server/coverage.js`: finds Blender (4.2+), lists rooms, runs render jobs, builds the keyframe
+  package and storyboard pages. `server/blender/coverage.py` is the headless renderer: room,
+  mannequins in pose, layout / empty plate / room map per camera, plus a JSON measurement.
+- Rooms are data (`rcs-room/1`): `<Series>/_RedClover/rooms/*.room.json` or
+  `<episode>/02_assets/rooms/`. Poses: `shared/poses.json`.
+- Data lives on the shot (`shot.coverage`); start, edits, approve and make-shots are undoable
+  `edit()`s; renders are versioned folders and survive undo.
+- Keyframe images go through `rates.js` image routes: any one of Atlas, Sume or fal is enough.
+- Tests: `test/coverage.mjs`, `test/coverage-chat.mjs` (fake Anthropic server), `test/image-routes.mjs`.
+
 ## Status
 
 All four phases complete: foundation, development, pre-production,

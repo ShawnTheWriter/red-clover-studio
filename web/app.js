@@ -10,6 +10,7 @@ import { dialogueLines, speakers, lineStatus } from "/shared/dialogue.js";
 import { videoModelFor, nearestSellable } from "/shared/schema.js";
 import { defaultRoomTonePrompt, defaultSfxPrompt } from "/shared/sound.js";
 import { trimSpans, spansDuration, isWholeTake } from "/shared/trim.js";
+import { headOf, faceDeg, fovDeg, renderSig, repropose, MARK_COLORS, LENS_CHOICES, approvalState, checkExpectations, PAGE, pagePanels, panelText, seedancePagesPrompt, markColorName } from "/shared/coverage.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
@@ -3488,7 +3489,8 @@ const versionsSig = (data) => JSON.stringify(data.versions.map((v) => [v.id, v.s
 // Token estimates per call, calibrated 2026-10-12 from real runs on Opus 5.5:
 // prompt draft $0.045 (5b); scene breakdowns $0.03–0.085 (now with the
 // previous scene as context); a vault hold draft $0.027 (image + bible).
-const LLM_EST = { prompt: { in: 5500, out: 2000 }, shots: { in: 3000, out: 2500 }, asset: { in: 4000, out: 600 } };
+// coverage: one rearrange message, measured 2026-10-23 on Opus 5.5 (shot 1e, no renders): 4,349 in + 1,603 cache write, 4,383 out (mostly thinking) = $0.113.
+const LLM_EST = { prompt: { in: 5500, out: 2000 }, shots: { in: 3000, out: 2500 }, asset: { in: 4000, out: 600 }, coverage: { in: 6000, out: 4400 } };
 let LLM = null;
 // Claude's kept suggestions live on the episode (EP.claude), so they survive
 // a reload and show however they were run.
@@ -3505,7 +3507,7 @@ function llmModelSelect(task) {
   const s = document.createElement("select"); s.style.cssText = "width:auto;font-size:12px";
   (LLM ? LLM.models : []).forEach((m) => {
     const o = document.createElement("option"); o.value = m.id;
-    o.textContent = `${m.label} (~$${llmEstimate(m, task).toFixed(llmEstimate(m, task) < 0.01 ? 3 : 2)} a ${task === "prompt" ? "draft" : "scene"})`;
+    o.textContent = `${m.label} (~$${llmEstimate(m, task).toFixed(llmEstimate(m, task) < 0.01 ? 3 : 2)} a ${task === "prompt" ? "draft" : task === "coverage" ? "message" : "scene"})`;
     if (m.id === (localPick(`llm-${task}`) || LLM.default)) o.selected = true;
     s.append(o);
   });
@@ -5537,7 +5539,7 @@ function renderEpisode() {
   document.body.classList.remove("rc-lib");
   document.body.classList.add("episode-view", "rc");
   if (SHELL_EP_DIR !== EP.dir) {
-    SHELL_EP_DIR = EP.dir; CUR_SCENE = null; SEL_SHOT = null; SHELL_VERSIONS = null; VAULT_AUDIT = null;
+    SHELL_EP_DIR = EP.dir; CUR_SCENE = null; SEL_SHOT = null; COVERAGE_SHOT = null; SHELL_VERSIONS = null; VAULT_AUDIT = null;
     // A project with no script or shots yet opens on the guided setup.
     if (!(EP.scenes || []).length && !(EP.shots || []).length) { STAGE = "pre"; VAULT_VIEW = "script"; }
     // A remaster just made from a Resolve cut opens on Setup's "From the cut".
@@ -5556,7 +5558,10 @@ function renderEpisode() {
   root.innerHTML = "";
   root.append(stageBar());
   const body = el("div", "rc-body");
-  if (STAGE === "prod") body.append(boardStage(groups, g));
+  const covShot = COVERAGE_SHOT && STAGE === "prod" ? (EP.shots || []).find((s) => s.id === COVERAGE_SHOT) : null;
+  if (COVERAGE_SHOT && !covShot) COVERAGE_SHOT = null;
+  if (covShot) body.append(coverageWorkspace(covShot));
+  else if (STAGE === "prod") body.append(boardStage(groups, g));
   else if (STAGE === "pre") body.append(vaultStage());
   else body.append(postStage(groups));
   root.append(body);
@@ -5569,7 +5574,7 @@ function renderEpisode() {
   refreshShellVersions();
 }
 
-function goStage(s) { STAGE = s; saveShell(); renderEpisode(); const p = document.querySelector("[data-keep-scroll]"); if (p) p.scrollTop = 0; }
+function goStage(s) { STAGE = s; COVERAGE_SHOT = null; saveShell(); renderEpisode(); const p = document.querySelector("[data-keep-scroll]"); if (p) p.scrollTop = 0; }
 function goScene(num) {
   CUR_SCENE = num;
   const g = sceneGroups().find((x) => x.num === num);
@@ -5795,6 +5800,11 @@ function inspector(shot) {
   nameIn.title = "Click to name this shot";
   nameBox.append(nameIn, el("div", "rc-namehint", shot.label ? "Click the name to rename it. Enter saves." : "Type a name for this shot and press Enter."));
   a.append(nameBox);
+  // Coverage Generator: opens the full-window Coverage workspace for this shot.
+  const covBtn = el("button", "rc-covopen", shot.coverage && (shot.coverage.setups || []).length ? `COVERAGE · ${shot.coverage.setups.length} SETUPS →` : "GENERATE COVERAGE →");
+  covBtn.title = "Propose and render the standard coverage for this shot in Blender (local, free)";
+  covBtn.onclick = () => openCoverage(shot.id);
+  a.append(covBtn);
   if (NAME_FOCUS === shot.id) {
     NAME_FOCUS = null;
     setTimeout(() => { nameIn.focus({ preventScroll: true }); nameIn.select(); }, 0);
@@ -5823,11 +5833,13 @@ function inspector(shot) {
     secEls[key] = d;
     return d;
   };
-  const SEC_BAR = [["frames", "STORYBOARDS"], ["refvideo", "REF VIDEO"], ["generate", "GENERATE"], ["prompt", "PROMPT"], ["shot", "DETAILS"], ["blocking", "BLOCKING"]];
+  const SEC_BAR = [...(shot.coverageFrom ? [["coverkf", "KEYFRAME"]] : []), ["frames", "STORYBOARDS"], ["refvideo", "REF VIDEO"], ["generate", "GENERATE"], ["prompt", "PROMPT"], ["shot", "DETAILS"], ["blocking", "BLOCKING"]];
   const barChips = {};
   const syncSecBar = () => SEC_BAR.forEach(([k]) => { if (barChips[k] && secEls[k]) barChips[k].classList.toggle("on", secEls[k].open); });
 
   const kf = kfOf(shot);
+  // Coverage Generator step 4: a shot made from coverage gets its keyframe hand-off here.
+  if (shot.coverageFrom) sec("coverkf", "KEYFRAME FROM COVERAGE", `SETUP ${shot.coverageFrom.setupId[0]} · ${shot.coverageFrom.version}`, (b) => coverageKeyframePanel(b, shot));
   sec("frames", "STORYBOARDS", `${st.appr}/${st.boards} APPROVED`, (b) => {
     if (!kf.length) { b.append(noStoryboardRow(shot)); return; }
     const slots = maxVideoImageSlots();
@@ -6054,6 +6066,8 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (e.key === "Escape" && (SETTINGS_OPEN || BATCH_OPEN || RATES_OPEN)) { SETTINGS_OPEN = BATCH_OPEN = RATES_OPEN = false; renderEpisode(); return; }
+  // The Coverage workspace: Escape goes back to the board; the board's keys are off.
+  if (COVERAGE_SHOT) { if (e.key === "Escape") { e.preventDefault(); closeCoverage(); } return; }
   // Next Escape: the page's own CLOSE ALL (shot inspector, vault card, Post page).
   if (e.key === "Escape") { const ca = document.querySelector(".rc-closeall"); if (ca) { e.preventDefault(); ca.click(); } return; }
   if (STAGE !== "prod") return;
@@ -7613,4 +7627,934 @@ async function notifyPriceDrops() {
   const c = fresh[0];
   flashNote(`Price drop: ${c.label} $${c.to.toFixed(3)}${c.kind === "image" ? "/img" : "/s"}, was $${c.from.toFixed(3)}${fresh.length > 1 ? ` (+${fresh.length - 1} more in RATES)` : ""}.`);
   try { localStorage.setItem("rcs-price-seen", JSON.stringify([...seen, ...fresh.map((x) => `${x.id}@${x.to}`)].slice(-50))); } catch { /* ignore */ }
+}
+
+// ================= Coverage workspace (Coverage Generator, build step 1) =================
+// A full-window mode for one shot (its own page, not a pop-up), with a clear
+// way back to the board. Left: the room plan (marks, the 180° line, every
+// camera with its field of view). Right: one card per setup with the three
+// renders (figure layout, empty plate, room map) and the camera line Blender
+// measured. Renders are local and free; each run is a new version folder.
+// Plan: the Coverage Generator plan in the project notes (private).
+let COVERAGE_SHOT = null;   // shot id while the workspace is open
+let COV_ROOMS = null;       // { rooms, poses } for the open episode
+let COV_BLENDER = null;     // /api/coverage/blender
+let COV_JOB = null;         // the running render job's status
+let COV_SEL = null;         // highlighted setup id
+let COV_LOADING = false;
+let COV_NOTE = null;
+let COV_PAGES_OPEN = false;  // the storyboard pages panel (step 4 part 2)
+let COV_PAGES_PICK = null;  // setup ids picked for the pages (null = default)        // one-time note under the toolbar (e.g. shots made)
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function openCoverage(shotId) { COVERAGE_SHOT = shotId; COV_SEL = null; renderEpisode(); }
+function closeCoverage() { COVERAGE_SHOT = null; renderEpisode(); }
+
+async function coverageLoad() {
+  if (COV_LOADING) return;
+  COV_LOADING = true;
+  try {
+    const [rooms, bl] = await Promise.all([
+      api(`/api/episode/coverage/rooms?dir=${encodeURIComponent(EP.dir)}`),
+      COV_BLENDER ? Promise.resolve(COV_BLENDER) : api("/api/coverage/blender"),
+    ]);
+    COV_ROOMS = { ...rooms, dir: EP.dir }; COV_BLENDER = bl;
+  } catch (e) { fail(e); }
+  COV_LOADING = false;
+  if (COVERAGE_SHOT) renderEpisode();
+}
+
+// Latest render of each setup (a re-render of one setup is its own version).
+function covLatest(cov, setupId) {
+  const rs = (cov.renders || []).filter((r) => r.setups && r.setups[setupId]);
+  return rs.length ? { rec: rs[rs.length - 1], s: rs[rs.length - 1].setups[setupId] } : null;
+}
+
+function coverageWorkspace(shot) {
+  const w = el("div", "rc-cov");
+  const head = el("div", "rc-covhead");
+  const back = el("button", "rc-covback", "← BOARD");
+  back.title = "Back to the board (Esc)";
+  back.onclick = closeCoverage;
+  const ttl = el("div", "rc-covttl");
+  ttl.append(el("span", "k", `COVERAGE · SHOT ${shotCode(shot)}`), el("span", "n", shot.label || shot.action || "(untitled shot)"));
+  head.append(back, ttl, coverageBlenderChip());
+  w.append(head);
+
+  if (!COV_ROOMS || COV_ROOMS.dir !== EP.dir) {
+    coverageLoad();
+    w.append(el("div", "rc-emptyst", "Loading rooms and checking Blender…"));
+    return w;
+  }
+  const cov = shot.coverage;
+  const room = cov && COV_ROOMS.rooms.find((r) => r.id === cov.roomId);
+  if (!cov || !cov.roomId || !room) { w.append(coverageStart(shot, cov && cov.roomId && !room ? `The room "${cov.roomId}" is missing from the rooms folder.` : null)); return w; }
+
+  const main = el("div", "rc-covmain");
+  const left = el("div", "rc-covplan");
+  left.dataset.keepScroll = "covplan";
+  left.append(coverageToolbar(shot, cov, room));
+  // Step 3b: a pending proposal from Claude shows on the plan (read-only) until accepted or discarded.
+  const kept = ((EP.claude || {}).coverage || {})[shot.id] || null;
+  const prop = kept && kept.proposal;
+  if (prop) left.append(el("div", "rc-covprop-banner", "CLAUDE'S PROPOSAL ON THE PLAN · NOT APPLIED YET"));
+  left.append(coveragePlan(room, prop ? { ...cov, marks: prop.marks, setups: prop.setups, side: prop.side } : cov, COV_ROOMS.poses, prop ? null : shot));
+  left.append(coverageChatPanel(shot, kept));
+  if (!prop) left.append(coverageMarksPanel(shot, cov, COV_ROOMS.poses));
+  const pr = (room.presets || []).find((p) => p.id === cov.presetId);
+  const notes = el("div", "rc-covnotes");
+  notes.append(el("div", null, `${room.name} · ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m`));
+  if (pr && pr.note) notes.append(el("div", "rc-muted", pr.note));
+  notes.append(el("div", "rc-muted", `Cameras stay on one side of the red line (side ${cov.side > 0 ? "A" : "B"}). Dragging cameras comes in the next build step.`));
+  left.append(notes);
+  const right = el("div", "rc-covgrid");
+  right.dataset.keepScroll = "covgrid";
+  if (COV_PAGES_OPEN) right.append(coveragePagesPanel(shot, cov, room));
+  (cov.setups || []).forEach((s) => right.append(coverageCard(shot, cov, s)));
+  if (!(cov.setups || []).length) right.append(el("div", "rc-emptyst", "Add people on the plan (left) and the app proposes the coverage."));
+  const out = el("div", "rc-muted rc-covout", `Renders: ${EP.dir}/03_storyboard/coverage/${shot.id}/ (a new version folder each run; nothing is overwritten)`);
+  right.append(out);
+  main.append(left, right);
+  w.append(main);
+  if (COV_JOB && COV_JOB.state === "running") setTimeout(coveragePoll, 900);
+  return w;
+}
+
+function coverageBlenderChip() {
+  const c = el("div", "rc-covbl");
+  const b = COV_BLENDER;
+  if (!b) { c.textContent = "BLENDER …"; return c; }
+  if (!b.ok) {
+    c.classList.add("bad");
+    c.append(el("span", null, b.error || (b.warnings || []).join(" ")));
+    const inp = el("input"); inp.placeholder = "Path to the Blender program"; inp.value = b.path || "";
+    const set = el("button", null, "SET");
+    set.onclick = async () => { try { COV_BLENDER = await post("/api/coverage/blender", { path: inp.value }); renderEpisode(); } catch (e) { fail(e); } };
+    c.append(inp, set);
+    return c;
+  }
+  const arch = b.binArch ? (b.binArch.includes("arm64") ? "Apple Silicon" : "Intel") : "";
+  c.append(el("span", null, `BLENDER ${b.version}${arch ? ` · ${arch.toUpperCase()}` : ""}`));
+  if ((b.warnings || []).length) { c.classList.add("warn"); c.title = b.warnings.join("\n"); c.append(el("span", "w", " ⚠")); }
+  else c.title = b.path;
+  return c;
+}
+
+function coverageStart(shot, problem) {
+  const box = el("div", "rc-covstart rc-legacy");
+  box.append(el("h3", null, "Generate coverage for this shot"));
+  box.append(el("p", "rc-muted", "Pick the room and a starting blocking. The app proposes the standard set from the marks and the 180° line: two-shot, an over-the-shoulder each way, a single on each. Blender renders a figure layout, an empty plate and a wide room map per setup, in seconds, at no cost."));
+  if (problem) box.append(el("p", "mini warn", problem));
+  const rooms = COV_ROOMS.rooms;
+  if (!rooms.length) {
+    box.append(el("p", "mini warn", "No rooms yet. A room is a file in <Series>/_RedClover/rooms/ (name.room.json). Building a room from a floor plan is a later step; for now a room is added by hand."));
+    return box;
+  }
+  const rs = el("select"); rooms.forEach((r) => rs.append(new Option(r.name, r.id)));
+  const ps = el("select");
+  const fillPresets = () => {
+    ps.innerHTML = "";
+    const r = rooms.find((x) => x.id === rs.value);
+    (r.presets || []).forEach((p) => ps.append(new Option(p.name, p.id)));
+    // Step 2: start from the shot itself, or from an empty room.
+    ps.append(new Option(shot.blocking && (shot.blocking.chars || []).length ? "From this shot's 2D blocking (drag into place)" : "This shot's characters, side by side", "__shot"));
+    ps.append(new Option("Empty room (add people by hand)", "__empty"));
+  };
+  rs.onchange = fillPresets; fillPresets();
+  const go = el("button", "primary", "START COVERAGE");
+  go.onclick = async () => {
+    go.disabled = true;
+    try { await post("/api/episode/coverage/start", { dir: EP.dir, shotId: shot.id, roomId: rs.value, presetId: ps.value || null }); await reloadEpisode(shot.id); }
+    catch (e) { go.disabled = false; fail(e); }
+  };
+  const lab = (t, n) => { const l = el("label", "rc-covfield"); l.append(el("span", null, t), n); return l; };
+  box.append(lab("ROOM", rs), lab("BLOCKING", ps), go);
+  return box;
+}
+
+function coverageToolbar(shot, cov, room) {
+  const t = el("div", "rc-covtools");
+  const running = COV_JOB && COV_JOB.state === "running";
+  const flip = el("button", null, "FLIP SIDE OF THE LINE");
+  flip.title = "Move every camera to the other side of the 180° line (re-proposes the setups)";
+  flip.onclick = async () => {
+    try { await post("/api/episode/coverage/propose", { dir: EP.dir, shotId: shot.id, side: -(cov.side || 1) }); await reloadEpisode(shot.id); } catch (e) { fail(e); }
+  };
+  const restart = el("button", null, "START OVER…");
+  restart.title = "Pick the room and blocking again (renders already made stay on disk)";
+  restart.onclick = async () => {
+    if (!confirm("Start this shot's coverage over from a room and blocking preset? Setups go back to the proposal; renders already made stay on disk.")) return;
+    try { await post("/api/episode/shot/update", { dir: EP.dir, shotId: shot.id, patch: { coverage: { renders: cov.renders || [] } } }); await reloadEpisode(shot.id); } catch (e) { fail(e); }
+  };
+  const all = el("button", "primary", running ? "RENDERING…" : "RENDER ALL · DRAFT");
+  all.title = "Every setup at 540 px: layout, empty plate, room map (about 8 s a setup on an Intel Mac)";
+  const fin = el("button", null, "FINAL · 1080");
+  fin.title = "Every setup at 1080 px, for the keyframe step (about 35 s a setup on an Intel Mac)";
+  [all, fin, flip, restart].forEach((b) => { b.disabled = running || !(COV_BLENDER && COV_BLENDER.ok); });
+  flip.disabled = restart.disabled = running;
+  all.onclick = () => coverageRender(shot, null, false);
+  fin.onclick = () => coverageRender(shot, null, true);
+  // Step 3: a camera of your own; approved setups → new shots after this one.
+  const addCam = el("button", null, "+ CAMERA");
+  addCam.title = "Add a camera of your own (a copy of the selected one, nudged); drag it on the plan";
+  addCam.onclick = async () => { try { const r = await post("/api/episode/coverage/setup", { dir: EP.dir, shotId: shot.id, add: true, from: COV_SEL }); COV_SEL = r.id; await reloadEpisode(shot.id); } catch (e) { fail(e); } };
+  const ready = (cov.setups || []).filter((s) => approvalState(cov, s).approved && !(s.madeShotId && (EP.shots || []).some((x) => x.id === s.madeShotId)));
+  const mk = el("button", ready.length ? "primary" : null, `MAKE ${ready.length || ""} SHOT${ready.length === 1 ? "" : "S"} →`.replace("  ", " "));
+  mk.disabled = !ready.length || running;
+  mk.title = ready.length ? `Add ${ready.length} new shot(s) right after ${shotCode(shot)}, each with its layout as an unapproved storyboard frame (one ⌘Z undoes them all)` : "Approve rendered setups first";
+  mk.onclick = async () => {
+    if (!confirm(`Add ${ready.length} new shot${ready.length === 1 ? "" : "s"} after ${shotCode(shot)}?\n\n${ready.map((s) => `${s.id[0]} · ${s.name}`).join("\n")}\n\nThe shots after them re-letter. Each gets its layout render as an unapproved storyboard frame, the camera line in its notes, and this shot's references. One ⌘Z undoes it.`)) return;
+    try {
+      const r = await post("/api/episode/coverage/make-shots", { dir: EP.dir, shotId: shot.id });
+      COV_NOTE = `Added ${r.made.map((m) => m.code).join(", ")} after ${shotCode(shot)}.`;
+      await reloadEpisode(shot.id);
+    } catch (e) { fail(e); }
+  };
+  addCam.disabled = running;
+  const pg = el("button", COV_PAGES_OPEN ? "on" : null, "STORYBOARD PAGES");
+  pg.title = "Lay the rendered setups out on storyboard pages with a Seedance prompt (the Nexus workflow)";
+  pg.onclick = () => { COV_PAGES_OPEN = !COV_PAGES_OPEN; renderEpisode(); };
+  t.append(all, fin, flip, restart, addCam, mk, pg);
+  if (COV_NOTE) { t.append(el("div", "rc-covjob", COV_NOTE)); COV_NOTE = null; }
+  if (COV_JOB && COV_JOB.shotId === shot.id) {
+    const j = COV_JOB;
+    const st = el("div", "rc-covjob" + (j.state === "error" ? " bad" : ""));
+    if (j.state === "running") {
+      const bar = el("span", "t"); const i = el("i"); i.style.width = `${pctOf(j.done, j.total)}%`; bar.append(i);
+      st.append(el("span", null, `${j.version} · ${j.done}/${j.total} images`), bar, el("span", "rc-muted", (j.log || []).slice(-1)[0] || "starting Blender…"));
+    } else if (j.state === "error") st.append(el("span", null, `Render failed: ${j.error}`));
+    else st.append(el("span", null, `${j.version} rendered · ${j.total} images`));
+    t.append(st);
+  }
+  return t;
+}
+
+async function coverageRender(shot, only, final) {
+  try {
+    COV_JOB = await post("/api/episode/coverage/render", { dir: EP.dir, shotId: shot.id, only, final });
+    renderEpisode();
+  } catch (e) { fail(e); }
+}
+async function coveragePoll() {
+  if (!COV_JOB || COV_JOB.state !== "running" || !COVERAGE_SHOT) return;
+  if (coveragePoll.busy) return;
+  coveragePoll.busy = true;
+  try {
+    COV_JOB = await api(`/api/coverage/job?id=${encodeURIComponent(COV_JOB.id)}`);
+    if (COV_JOB.state === "running") {
+      // Update the progress line in place; a full redraw every second would reset the plan.
+      const st = document.querySelector(".rc-covjob");
+      if (st) { const i = st.querySelector(".t i"); if (i) i.style.width = `${pctOf(COV_JOB.done, COV_JOB.total)}%`; st.firstChild.textContent = `${COV_JOB.version} · ${COV_JOB.done}/${COV_JOB.total} images`; const m = st.querySelector(".rc-muted"); if (m) m.textContent = (COV_JOB.log || []).slice(-1)[0] || "starting Blender…"; }
+      setTimeout(coveragePoll, 900);
+    } else await reloadEpisode(COV_JOB.shotId);
+  } catch (e) { COV_JOB = { ...COV_JOB, state: "error", error: e.message }; renderEpisode(); }
+  coveragePoll.busy = false;
+}
+
+// The plan: metres, front wall (y = 0) at the bottom. Step 2: drag a mark to
+// move it, drag the small handle at the end of its facing tick to turn it.
+// The proposed cameras follow live (the browser runs the same proposal as the
+// server); the change is saved when the mouse is released (one ⌘Z).
+function coveragePlan(room, cov, poses, shot) {
+  const { w, d } = room.size, pad = 0.7, S = 60;
+  const W = (w + 2 * pad) * S, H = (d + 2 * pad) * S;
+  const X = (x) => ((x + pad) * S).toFixed(1), Y = (y) => ((d - y + pad) * S).toFixed(1);
+  const ovr = cov.objects || {};
+  const roomParts = [];
+  roomParts.push(`<rect x="${X(0)}" y="${Y(d)}" width="${w * S}" height="${d * S}" fill="#141414" stroke="none"/>`);
+  for (const o of room.objects || []) {
+    if (o.plan === false || (ovr[o.name] && ovr[o.name].hidden)) continue;
+    if (o.parent && o.name === "Door") continue;
+    if (o.b) {
+      let [x0, x1, y0, y1] = o.b;
+      if (ovr[o.name] && ovr[o.name].at) { const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, [ax, ay] = ovr[o.name].at; x0 += ax - cx; x1 += ax - cx; y0 += ay - cy; y1 += ay - cy; }
+      roomParts.push(`<rect x="${X(x0)}" y="${Y(y1)}" width="${((x1 - x0) * S).toFixed(1)}" height="${((y1 - y0) * S).toFixed(1)}" class="${o.wall ? "wall" : "obj"}"/>`);
+      if (o.label) roomParts.push(`<text x="${X((x0 + x1) / 2)}" y="${Y((y0 + y1) / 2)}" class="lbl">${esc(o.label)}</text>`);
+    } else if (o.c) {
+      let [x, y, , , r] = o.c;
+      if (ovr[o.name] && ovr[o.name].at) [x, y] = ovr[o.name].at;
+      roomParts.push(`<circle cx="${X(x)}" cy="${Y(y)}" r="${(r * S).toFixed(1)}" class="obj"/>`);
+      if (o.label) roomParts.push(`<text x="${X(x)}" y="${Y(y) - r * S - 4}" class="lbl">${esc(o.label)}</text>`);
+    }
+  }
+  for (const o of room.objects || []) {
+    if (!o.parent || !o.b) continue;
+    const h = (room.objects || []).find((x) => x.name === o.parent);
+    if (!h || !h.hinge) continue;
+    const ang = (((ovr[h.name] && ovr[h.name].rotZ) ?? h.rotZ ?? 0) * Math.PI) / 180, L = o.b[1] - o.b[0];
+    const [hx, hy] = h.hinge;
+    roomParts.push(`<line x1="${X(hx)}" y1="${Y(hy)}" x2="${X(hx + L * Math.cos(ang))}" y2="${Y(hy + L * Math.sin(ang))}" class="door"/>`);
+    roomParts.push(`<path d="M${X(hx + L)} ${Y(hy)} A ${L * S} ${L * S} 0 0 0 ${X(hx + L * Math.cos(ang))} ${Y(hy + L * Math.sin(ang))}" class="swing"/>`);
+  }
+  const wn = room.walls || {};
+  if (wn.S) roomParts.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + 34}" class="wall-n">${esc(wn.S)}</text>`);
+  if (wn.N) roomParts.push(`<text x="${X(w / 2)}" y="${Y(d) - 20}" class="wall-n">${esc(wn.N)}</text>`);
+  const roomSvg = roomParts.join("");
+  const [aw, ah] = String(EP.fmt || "9:16").split(":").map(Number);
+
+  const box = el("div", "rc-covsvg");
+  let marks = JSON.parse(JSON.stringify(cov.marks || []));
+  let setups = cov.setups || [];
+
+  function draw() {
+    const parts = [`<clipPath id="covroom"><rect x="${X(0)}" y="${Y(d)}" width="${w * S}" height="${d * S}"/></clipPath>`, roomSvg];
+    const heads = marks.map((m) => headOf(m, marks, poses));
+    if (heads.length >= 2) {
+      const [a, b] = heads, dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l, E = 12;
+      parts.push(`<line clip-path="url(#covroom)" x1="${X(a.x - ux * E)}" y1="${Y(a.y - uy * E)}" x2="${X(b.x + ux * E)}" y2="${Y(b.y + uy * E)}" class="axis"/>`);
+    }
+    for (const s of setups) {
+      const [px, py] = s.pos, [tx, ty] = s.target;
+      const ang = Math.atan2(ty - py, tx - px), half = (fovDeg(s.lens, aw || 9, ah || 16) * Math.PI) / 360, R = 1.3;
+      parts.push(`<g class="cam${COV_SEL === s.id ? " sel" : ""}" data-setup="${esc(s.id)}">`
+        + `<path d="M${X(px)} ${Y(py)} L${X(px + R * Math.cos(ang + half))} ${Y(py + R * Math.sin(ang + half))} M${X(px)} ${Y(py)} L${X(px + R * Math.cos(ang - half))} ${Y(py + R * Math.sin(ang - half))}" class="fov"/>`
+        + `<circle cx="${X(px)}" cy="${Y(py)}" r="11" class="body"/>`
+        + `<text x="${X(px)}" y="${Number(Y(py)) + 4}" class="cl">${esc(s.id[0])}</text></g>`);
+      // Step 3: the selected camera shows where it aims; drag that ring to re-aim.
+      if (COV_SEL === s.id) parts.push(`<line x1="${X(px)}" y1="${Y(py)}" x2="${X(tx)}" y2="${Y(ty)}" class="aimline"/><circle cx="${X(tx)}" cy="${Y(ty)}" r="8" class="aim" data-setup="${esc(s.id)}"><title>Drag to change where this camera looks</title></circle>`);
+    }
+    marks.forEach((m, i) => {
+      const col = `rgb(${(m.color || [0.8, 0.8, 0.8]).map((c) => Math.round(c * 255)).join(",")})`;
+      const f = (faceDeg(m, marks) * Math.PI) / 180, h = heads[i];
+      const hx = m.x + 0.45 * Math.cos(f), hy = m.y + 0.45 * Math.sin(f);
+      parts.push(`<g class="mkg" data-key="${esc(m.key)}">`
+        + `<circle cx="${X(m.x)}" cy="${Y(m.y)}" r="${0.2 * S}" fill="${col}" fill-opacity=".25" stroke="${col}" class="mbody"/>`
+        + `<line x1="${X(m.x)}" y1="${Y(m.y)}" x2="${X(hx)}" y2="${Y(hy)}" stroke="${col}" stroke-width="2"/>`
+        + `<circle cx="${X(h.x)}" cy="${Y(h.y)}" r="5" fill="${col}" pointer-events="none"/>`
+        + `<circle cx="${X(hx)}" cy="${Y(hy)}" r="7" fill="#0a0a0a" stroke="${col}" stroke-width="2" class="fh"><title>Drag to turn ${esc(m.name)}</title></circle>`
+        + `<text x="${Number(X(m.x)) + 16}" y="${Number(Y(m.y)) + 18}" class="mk" fill="${col}" pointer-events="none">${esc(m.name)}</text></g>`);
+    });
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
+  }
+  draw();
+
+  const toRoom = (e) => {
+    const svg = box.querySelector("svg");
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    return { x: p.x / S - pad, y: d - (p.y / S - pad) };
+  };
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest("g.mkg");
+    if (g && shot) {
+      const m = marks.find((x) => x.key === g.dataset.key);
+      if (!m) return;
+      drag = { m, turn: e.target.classList.contains("fh"), moved: false };
+      box.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+    if (e.target.classList.contains("aim") && shot) {
+      const s = setups.find((x) => x.id === e.target.dataset.setup);
+      if (s) { drag = { cam: s, aim: true, moved: false }; box.setPointerCapture(e.pointerId); e.preventDefault(); }
+      return;
+    }
+    const cam = e.target.closest("g.cam");
+    if (cam) {
+      COV_SEL = cam.dataset.setup;
+      const s = setups.find((x) => x.id === COV_SEL);
+      if (s && shot) { drag = { cam: s, aim: false, moved: false }; box.setPointerCapture(e.pointerId); e.preventDefault(); }
+      draw();
+      document.querySelectorAll(".rc-covcard").forEach((c) => c.classList.toggle("sel", c.dataset.setup === COV_SEL));
+      document.querySelector(`.rc-covcard[data-setup="${CSS.escape(COV_SEL)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const p = toRoom(e);
+    if (drag.cam) {
+      const k = drag.aim ? "target" : "pos";
+      drag.cam[k] = [Math.round(Math.min(w - 0.1, Math.max(0.1, p.x)) * 100) / 100, Math.round(Math.min(d - 0.1, Math.max(0.1, p.y)) * 100) / 100, drag.cam[k][2]];
+      drag.moved = true;
+      draw();
+      return;
+    }
+    if (drag.turn) {
+      // Snap to 5°; a mark turned by hand stops following "toward".
+      drag.m.face = Math.round(((Math.atan2(p.y - drag.m.y, p.x - drag.m.x) * 180) / Math.PI + 360) % 360 / 5) * 5 % 360;
+    } else {
+      drag.m.x = Math.round(Math.min(w - 0.15, Math.max(0.15, p.x)) * 100) / 100;
+      drag.m.y = Math.round(Math.min(d - 0.15, Math.max(0.15, p.y)) * 100) / 100;
+    }
+    drag.moved = true;
+    setups = repropose(room, { ...cov, marks }, poses);
+    draw();
+  });
+  const end = async () => {
+    if (!drag) return;
+    const dr = drag; drag = null;
+    if (!dr.moved) return;
+    if (dr.cam) await coverageSaveSetup(shot, dr.cam.id, dr.aim ? { target: dr.cam.target } : { pos: dr.cam.pos });
+    else await coverageSaveMarks(shot, marks);
+  };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+  return box;
+}
+
+async function coverageSaveSetup(shot, setupId, patch, extra = {}) {
+  try { await post("/api/episode/coverage/setup", { dir: EP.dir, shotId: shot.id, setupId, patch, ...extra }); await reloadEpisode(shot.id); }
+  catch (e) { fail(e); await reloadEpisode(shot.id); }
+}
+
+async function coverageSaveMarks(shot, marks) {
+  try { await post("/api/episode/coverage/marks", { dir: EP.dir, shotId: shot.id, marks }); await reloadEpisode(shot.id); }
+  catch (e) { fail(e); await reloadEpisode(shot.id); }
+}
+
+// Step 3b: talk to Claude about the blocking. Each message is a paid call
+// (quoted before the click, logged per shot); the answer is a proposal shown
+// on the plan, with the list of changes, until ACCEPT (one ⌘Z) or DISCARD.
+function coverageChatPanel(shot, kept) {
+  const box = el("div", "rc-covchat rc-legacy");
+  box.append(el("div", "rc-covsub", "ASK CLAUDE"));
+  const turns = (kept && kept.turns) || [];
+  if (turns.length) {
+    const log = el("div", "log");
+    turns.slice(-6).forEach((t) => log.append(el("div", t.role === "claude" ? "t c" : "t y", t.text)));
+    box.append(log);
+  }
+  // The check of Claude's last accepted answer against the renders.
+  const checks = kept && kept.lastExpect ? checkExpectations(shot.coverage, kept.lastExpect.expect) : [];
+  if (checks.length) {
+    const ck = el("div", "check");
+    const bad = checks.filter((c) => c.state === "wrong").length, pend = checks.filter((c) => c.state === "pending").length;
+    ck.append(el("div", "h", `CHECKED AGAINST THE RENDERS · ${bad ? `${bad} WRONG` : pend ? `${pend} TO RENDER` : "ALL HOLD"}`));
+    checks.forEach((c) => ck.append(el("div", `c ${c.state}`, `${c.state === "ok" ? "✓" : c.state === "wrong" ? "✗" : "…"} ${c.text}`)));
+    if (bad) ck.append(el("div", "mini", "Claude sees this check with your next message; ask it to fix the ✗ ones."));
+    box.append(ck);
+  }
+  const prop = kept && kept.proposal;
+  if (prop) {
+    const p = el("div", "prop");
+    p.append(el("div", "h", `PROPOSAL · $${(prop.usd || 0).toFixed(3)} · ${prop.model || ""}`));
+    const ul = el("ul");
+    (prop.changes.length ? prop.changes : ["no changes"]).forEach((c) => ul.append(el("li", null, c)));
+    p.append(ul);
+    (prop.notes || []).forEach((n) => p.append(el("div", "mini warn", n)));
+    const acts = el("div", "acts");
+    const ok = el("button", "primary", "ACCEPT");
+        ok.title = "Apply it (one ⌘Z), then the changed cameras render and Claude's expectations are checked against them";
+    ok.onclick = async () => {
+      ok.disabled = true;
+      try {
+        const r = await post("/api/episode/coverage/proposal", { dir: EP.dir, shotId: shot.id, action: "accept" });
+        if (r.job) COV_JOB = r.job;
+        if (r.renderNote) COV_NOTE = r.renderNote;
+        await reloadEpisode(shot.id);
+      } catch (e) { ok.disabled = false; fail(e); }
+    };
+    const no = el("button", null, "DISCARD");
+    no.onclick = async () => { try { await post("/api/episode/coverage/proposal", { dir: EP.dir, shotId: shot.id, action: "discard" }); await reloadEpisode(shot.id); } catch (e) { fail(e); } };
+    acts.append(ok, no);
+    p.append(acts);
+    box.append(p);
+  }
+  const ta = el("textarea"); ta.rows = 2;
+  ta.placeholder = prop ? "Accept or discard the proposal first, or say what to change about it…" : "e.g. Push B in tighter. Jack stands by the door, looking at Serge.";
+  const opts = el("div", "opts");
+  const lab = el("label", "rc-check"); const cb = Object.assign(el("input"), { type: "checkbox" });
+  lab.append(cb, document.createTextNode(" let Claude see the latest renders (costs more)"));
+  const send = el("button", null, "ASK CLAUDE");
+  const why = el("div", "mini");
+  opts.append(lab);
+  box.append(ta, opts);
+  const row = el("div", "acts");
+  row.append(send);
+  box.append(row, why);
+  llmInfo().then((L) => {
+    if (!L.ready) { send.disabled = true; why.textContent = L.reason || "Claude isn't connected."; return; }
+    const sel = llmModelSelect("coverage");
+    row.prepend(sel);
+    const price = () => {
+      const m = L.models.find((x) => x.id === sel.value) || L.models[0];
+      const est = llmEstimate(m, "coverage") + (cb.checked ? ((shot.coverage.setups || []).length * 1200 * m.inPerM) / 1e6 : 0);
+      send.textContent = `ASK CLAUDE · ~$${est.toFixed(est < 0.01 ? 3 : 2)}`;
+    };
+    sel.addEventListener("change", price); cb.onchange = price; price();
+    why.textContent = "Claude answers with a proposal on the plan; nothing changes until you accept it.";
+  }).catch(fail);
+  send.onclick = async () => {
+    if (!ta.value.trim()) { ta.focus(); return; }
+    send.disabled = true; const label = send.textContent; send.textContent = "ASKING CLAUDE…";
+    try {
+      const sel = row.querySelector("select");
+      if (prop) await post("/api/episode/coverage/proposal", { dir: EP.dir, shotId: shot.id, action: "discard" });
+      await post("/api/episode/claude/coverage", { dir: EP.dir, shotId: shot.id, message: ta.value, withRenders: cb.checked, llm: sel ? sel.value : undefined });
+      await refreshShellVersions();
+      await reloadEpisode(shot.id);
+    } catch (e) { send.disabled = false; send.textContent = label; fail(e); }
+  };
+  return box;
+}
+
+// Step 2: who is on the plan, their pose, facing and eyeline; add or remove people.
+function coverageMarksPanel(shot, cov, poses) {
+  const box = el("div", "rc-covmarks rc-legacy");
+  const marks = JSON.parse(JSON.stringify(cov.marks || []));
+  const save = (next) => coverageSaveMarks(shot, next);
+  box.append(el("div", "rc-covsub", `PEOPLE ON THE PLAN · ${marks.length}`));
+  if (cov.presetId === "__shot" && marks.length) box.append(el("div", "mini", "Placed from this shot's 2D blocking (a sketch, not to scale): drag each person to their real mark."));
+  marks.forEach((m, i) => {
+    const row = el("div", "rc-covmark");
+    const sw = el("span", "sw"); sw.style.background = `rgb(${(m.color || [0.8, 0.8, 0.8]).map((c) => Math.round(c * 255)).join(",")})`;
+    const name = el("input"); name.value = m.name; name.title = "Name on the plan and in the camera lines";
+    name.onchange = () => { marks[i].name = name.value.trim() || m.key; save(marks); };
+    const pose = el("select"); Object.entries(poses).filter(([k]) => !k.startsWith("_")).forEach(([k, p]) => pose.append(new Option(p.label || k, k)));
+    pose.value = m.pose || "STAND"; pose.title = "Pose";
+    pose.onchange = () => { marks[i].pose = pose.value; save(marks); };
+    const face = el("select"); face.title = "Body facing";
+    marks.filter((o) => o.key !== m.key).forEach((o) => face.append(new Option(`faces ${o.name}`, `toward:${o.key}`)));
+    const deg = typeof m.face === "object" ? Math.round(((faceDeg(m, marks) % 360) + 360) % 360) : Number(m.face);
+    face.append(new Option(`faces ${deg}° (drag the handle)`, "deg"));
+    face.value = m.face && typeof m.face === "object" ? `toward:${m.face.toward}` : "deg";
+    face.onchange = () => { marks[i].face = face.value === "deg" ? deg : { toward: face.value.slice(7) }; save(marks); };
+    const look = el("select"); look.title = "Eyeline (the nose cone points here)";
+    look.append(new Option("looks ahead", ""));
+    marks.filter((o) => o.key !== m.key).forEach((o) => look.append(new Option(`looks at ${o.name}`, o.key)));
+    look.value = m.look || "";
+    look.onchange = () => { marks[i].look = look.value || null; save(marks); };
+    const rm = el("button", "x", "×"); rm.title = `Take ${m.name} off the plan`;
+    rm.onclick = () => {
+      const next = marks.filter((_, j) => j !== i).map((o) => ({ ...o, look: o.look === m.key ? null : o.look, face: o.face && o.face.toward === m.key ? faceDeg(o, marks) : o.face }));
+      save(next);
+    };
+    row.append(sw, name, pose, face, look, rm);
+    box.append(row);
+  });
+  if (marks.length < 8) {
+    const add = el("div", "rc-covadd");
+    const sel = el("select");
+    const have = new Set(marks.map((m) => m.key));
+    const chars = (EP.assets || []).filter((a) => a.type === "character" && !have.has(a.id));
+    const inShot = new Set(shot.refs || []);
+    const og1 = el("optgroup"); og1.label = "In this shot";
+    const og2 = el("optgroup"); og2.label = "Other characters";
+    chars.sort((a, b) => a.name.localeCompare(b.name)).forEach((a) => (inShot.has(a.id) ? og1 : og2).append(new Option(a.name, a.id)));
+    if (og1.children.length) sel.append(og1);
+    if (og2.children.length) sel.append(og2);
+    sel.append(new Option("A figure with no card…", "__new"));
+    const nm = el("input"); nm.placeholder = "Name"; nm.style.display = "none";
+    sel.onchange = () => { nm.style.display = sel.value === "__new" ? "" : "none"; };
+    sel.onchange();
+    const go = el("button", null, "+ ADD TO THE PLAN");
+    go.onclick = () => {
+      const card = chars.find((a) => a.id === sel.value);
+      const key = card ? card.id : `fig_${Date.now().toString(36)}`;
+      const nameV = card ? card.name : (nm.value.trim() || `Figure ${marks.length + 1}`);
+      const c = marks.length ? { x: marks.reduce((t, o) => t + o.x, 0) / marks.length, y: marks.reduce((t, o) => t + o.y, 0) / marks.length } : null;
+      const room = COV_ROOMS.rooms.find((r) => r.id === cov.roomId);
+      const x = c ? c.x + 0.8 : room.size.w / 2, y = c ? c.y : room.size.d / 2;
+      save([...marks, { key, name: nameV, x, y, pose: "STAND", face: marks[0] ? { toward: marks[0].key } : 270, look: marks[0] ? marks[0].key : null, color: MARK_COLORS[marks.length % MARK_COLORS.length] }]);
+    };
+    add.append(sel, nm, go);
+    box.append(add);
+  }
+  box.append(el("div", "mini", "Drag a person on the plan to move them; drag the small ring at the end of their line to turn them. The first two people set the 180° line; the proposed cameras follow."));
+  return box;
+}
+
+function coverageCard(shot, cov, s) {
+  const c = el("div", "rc-covcard" + (COV_SEL === s.id ? " sel" : ""));
+  c.dataset.setup = s.id;
+  const latest = covLatest(cov, s.id);
+  const stale = latest && latest.s.sig !== renderSig(s, cov.marks, cov.objects);
+  const h = el("div", "h");
+  h.append(el("b", null, s.id[0]), el("span", "n", s.name), el("span", "m", `${s.lens} MM · ${s.pos[2].toFixed(2)} M`));
+  c.append(h);
+  const imgs = el("div", "imgs");
+  [["layout", "LAYOUT"], ["empty", "EMPTY PLATE"], ["wide", "ROOM MAP"]].forEach(([k, label]) => {
+    const f = el("figure");
+    const p = latest && latest.s.files[k];
+    if (p) {
+      const a = el("a"); a.href = mediaURL(p); a.target = "_blank"; a.title = `${p} — open full size`;
+      const im = el("img"); im.src = mediaURL(p, 360); im.loading = "lazy"; a.append(im); f.append(a);
+    } else f.append(el("div", "none", "not rendered"));
+    f.append(el("figcaption", null, label));
+    imgs.append(f);
+  });
+  if (stale) imgs.classList.add("stale");
+  c.append(imgs);
+  const meta = el("div", "meta");
+  if (latest) {
+    meta.append(el("div", "line", latest.s.line));
+    const kc = ((EP.claude || {}).coverage || {})[shot.id];
+    if (kc && kc.lastExpect) checkExpectations(cov, kc.lastExpect.expect).filter((x) => x.setupId === s.id && x.state === "wrong").forEach((x) => meta.append(el("div", "mini warn", `✗ ${x.text}`)));
+    const an = latest.s.anchored || {};
+    if (!an.left || !an.right) {
+      const miss = [!an.left && "frame left", !an.right && "frame right"].filter(Boolean).join(" and ");
+      meta.append(el("div", "mini warn", `No fixed landmark at ${miss}: a restyle can mirror this room. Send the ROOM MAP with this setup.`));
+    }
+    meta.append(el("div", "mini", `${latest.rec.version} · ${latest.rec.res.join("×")} · ${new Date(latest.rec.at).toLocaleString()}${stale ? " · OUT OF DATE (the setup or marks changed)" : ""}`));
+  } else meta.append(el("div", "mini", s.note || ""));
+  c.append(meta);
+  // Step 3: lens and heights by hand (the plan does position and aim).
+  const ctl = el("div", "ctl");
+  const lens = el("select"); lens.title = "Lens";
+  [...new Set([...LENS_CHOICES, s.lens])].sort((a, b) => a - b).forEach((mm) => lens.append(new Option(`${mm} mm`, mm)));
+  lens.value = s.lens;
+  lens.onchange = () => coverageSaveSetup(shot, s.id, { lens: Number(lens.value) });
+  const num = (label, val, key, title) => {
+    const l = el("label"); const i = el("input"); i.type = "number"; i.step = "0.05"; i.value = val.toFixed(2); i.title = title;
+    i.onchange = () => coverageSaveSetup(shot, s.id, { [key]: Number(i.value) });
+    l.append(el("span", null, label), i); return l;
+  };
+  ctl.append(lens, num("CAM HEIGHT m", s.pos[2], "z", "Camera height above the floor"), num("AIM HEIGHT m", s.target[2], "aimZ", "Height of the point the camera looks at"));
+  c.append(ctl);
+  const act = el("div", "act");
+  const busy = (COV_JOB && COV_JOB.state === "running") || !(COV_BLENDER && COV_BLENDER.ok);
+  const rr = el("button", null, latest ? "RE-RENDER" : "RENDER");
+  rr.disabled = busy;
+  rr.onclick = () => coverageRender(shot, [s.id], false);
+  act.append(rr);
+  const ap = approvalState(cov, s);
+  const made = s.madeShotId && (EP.shots || []).find((x) => x.id === s.madeShotId);
+  if (made) {
+    const go = el("button", "made", `→ SHOT ${shotCode(made)}`);
+    go.title = "This setup is already a shot: open it on the board";
+    go.onclick = () => { COVERAGE_SHOT = null; CUR_SCENE = made.sceneNum; SEL_SHOT = made.id; renderEpisode(); };
+    act.append(go);
+  } else {
+    const apb = el("button", ap.approved ? "on" : null, ap.approved ? `✓ APPROVED ${s.approved.version}` : "APPROVE");
+    apb.disabled = !ap.approved && (!ap.latest || !ap.current);
+    apb.title = ap.approved ? "Click to take the approval back" : !ap.latest ? "Render it first" : !ap.current ? "It changed since the render: re-render, then approve" : "Approve this render: it becomes a new shot with MAKE SHOTS";
+    apb.onclick = async () => { try { await post("/api/episode/coverage/approve", { dir: EP.dir, shotId: shot.id, setupId: s.id, approved: !ap.approved }); await reloadEpisode(shot.id); } catch (e) { fail(e); } };
+    act.append(apb);
+  }
+  if (s.auto === false && s.kind !== "custom") {
+    const rs = el("button", null, "RESET"); rs.title = "Back to the proposed camera";
+    rs.onclick = () => coverageSaveSetup(shot, s.id, null, { reset: true });
+    act.append(rs);
+  }
+  if (s.kind === "custom") {
+    const rm = el("button", null, "REMOVE"); rm.title = "Remove this camera (its renders stay on disk)";
+    rm.onclick = () => coverageSaveSetup(shot, s.id, null, { remove: true });
+    act.append(rm);
+  }
+  if (s.auto === false) act.append(el("span", "mini", "placed by hand"));
+  c.append(act);
+  c.onclick = (e) => {
+    if (e.target.closest("button,a")) return;
+    COV_SEL = s.id;
+    document.querySelectorAll(".rc-covcard").forEach((x) => x.classList.toggle("sel", x === c));
+    document.querySelectorAll(".rc-covsvg g.cam").forEach((g) => g.classList.toggle("sel", g.dataset.setup === s.id));
+  };
+  return c;
+}
+
+// ================= Coverage Generator step 4: keyframe hand-off =================
+// The ChatGPT recipe that worked on 1k–1p: room map + layout + canon frame +
+// location still (+ character cards), and a prompt that says what sits at
+// frame left / right. Shown here exactly as EXPORT PACKAGE writes it.
+function coverageKeyframePanel(b, shot) {
+  const cf = shot.coverageFrom;
+  const src = (EP.shots || []).find((s) => s.id === cf.shotId);
+  const head = el("div", "rc-covkf-head");
+  head.append(el("span", null, `From coverage of ${src ? `shot ${shotCode(src)}` : "a deleted shot"} · setup ${cf.setupId[0]} · ${cf.version}`));
+  if (src) { const o = el("button", null, "OPEN COVERAGE →"); o.onclick = () => openCoverage(src.id); head.append(o); }
+  b.append(head);
+  const body = el("div", "rc-covkf");
+  body.append(el("div", "rc-muted", "Loading the hand-off…"));
+  b.append(body);
+  let chars = null;
+  const load = async () => {
+    let h;
+    try { h = await api(`/api/episode/coverage/handoff?dir=${encodeURIComponent(EP.dir)}&shotId=${encodeURIComponent(shot.id)}${chars ? `&chars=${encodeURIComponent(chars.join(","))}` : ""}`); }
+    catch (e) { body.innerHTML = ""; body.append(el("div", "mini warn", e.message)); return; }
+    body.innerHTML = "";
+    body.append(el("div", "rc-covsub", "1 · ATTACH THESE IMAGES IN ChatGPT, IN THIS ORDER"));
+    const strip = el("div", "rc-covkf-imgs");
+    h.images.forEach((im, i) => {
+      const f = el("figure");
+      const a = el("a"); a.href = mediaURL(im.path); a.target = "_blank"; a.title = im.path;
+      const img = el("img"); img.src = mediaURL(im.path, 240); a.append(img);
+      f.append(a, el("figcaption", null, `${i + 1} · ${im.role === "room_map" ? "ROOM MAP" : im.role === "layout" ? "LAYOUT" : im.role === "canon" ? "CANON FRAME" : im.role === "location" ? "LOCATION" : "CHARACTER"}`));
+      strip.append(f);
+    });
+    body.append(strip);
+    if ((h.missing || []).length) body.append(el("div", "mini warn", `Not on disk, left out: ${h.missing.join("; ")}`));
+    if (h.canonMissing) body.append(el("div", "mini warn", "The source shot has no approved storyboard, so there's no canon frame: approve one there for a closer match."));
+    if (h.characters.length) {
+      const cs = el("div", "rc-covkf-chars");
+      cs.append(el("span", "mini", "Character cards:"));
+      h.characters.forEach((c) => {
+        const chip = el("button", "rc-chip" + (c.on ? " on" : ""), c.name);
+        chip.onclick = () => { const cur = h.characters.filter((x) => x.on).map((x) => x.id); chars = c.on ? cur.filter((x) => x !== c.id) : [...cur, c.id]; load(); };
+        cs.append(chip);
+      });
+      body.append(cs);
+    }
+    body.append(el("div", "rc-covsub", "2 · PASTE THIS PROMPT"));
+    const ta = el("textarea"); ta.readOnly = true; ta.value = h.prompt; ta.rows = Math.min(18, h.prompt.split("\n").length + 1);
+    body.append(ta);
+    const acts = el("div", "rc-actions");
+    const copy = el("button", null, "COPY PROMPT");
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(h.prompt); copy.textContent = "COPIED ✓"; } catch { ta.select(); } };
+    const exp = el("button", "primary", "EXPORT PACKAGE");
+    exp.title = `Copy the images (numbered) and prompt.txt into ${h.folder}`;
+    const out = el("div", "mini");
+    exp.onclick = async () => {
+      exp.disabled = true;
+      try {
+        const r = await post("/api/episode/coverage/handoff", { dir: EP.dir, shotId: shot.id, chars });
+        out.textContent = "";
+        out.append(document.createTextNode(`Written: ${r.files.length} images + prompt.txt in ${r.folder} `));
+        const cp = el("button", null, "COPY FOLDER PATH");
+        cp.onclick = () => navigator.clipboard.writeText(r.folder).catch(() => {});
+        out.append(cp);
+      } catch (e) { fail(e); }
+      exp.disabled = false;
+    };
+    acts.append(copy, exp);
+    body.append(acts, out);
+    body.append(coverageKeyframeGenerate(shot, chars));
+    body.append(el("div", "rc-covsub", "3 · BRING THE RESULT BACK"));
+    body.append(el("div", "rc-muted", "Set ChatGPT's frame as this shot's storyboard: STORYBOARDS → Change image → from your computer. The layout stays in the coverage folder. If ChatGPT mirrors the room, say: \"keep both people exactly, change only the room to match image 1\"."));
+  };
+  load();
+}
+
+// ================= Coverage Generator step 4 part 2: storyboard pages → Seedance =================
+// The Nexus workflow's pages, made from the coverage renders: page 1 = layout
+// note + plan + key; then numbered panels (one per setup, "1A") with title,
+// camera line and what sits where. Composed here on a canvas with the app's
+// own fonts, saved by the server into 03_storyboard/pages/<shot>/vNNN/ with
+// prompt.txt (exactly the text shown) for a multi-shot Seedance take.
+function coveragePagesPanel(shot, cov, room) {
+  const box = el("div", "rc-covpages rc-legacy");
+  box.append(el("div", "rc-covsub", "STORYBOARD PAGES → SEEDANCE"));
+  const ok = (cov.setups || []).filter((s) => approvalState(cov, s).current);
+  const approved = ok.filter((s) => approvalState(cov, s).approved).map((s) => s.id);
+  const pick = COV_PAGES_PICK || (approved.length ? approved : ok.map((s) => s.id));
+  const list = el("div", "pick");
+  (cov.setups || []).forEach((s) => {
+    const cur = approvalState(cov, s).current;
+    const l = el("label", "rc-check" + (cur ? "" : " off"));
+    const cb = Object.assign(el("input"), { type: "checkbox", checked: cur && pick.includes(s.id), disabled: !cur });
+    cb.onchange = () => { COV_PAGES_PICK = [...list.querySelectorAll("input")].map((x, i) => (x.checked ? cov.setups[i].id : null)).filter(Boolean); renderEpisode(); };
+    l.append(cb, document.createTextNode(` ${s.id[0]} · ${s.name}${cur ? "" : " (re-render first)"}`));
+    list.append(l);
+  });
+  box.append(el("div", "mini", "Panels in this order, one shot each; each new shot number is a cut."), list);
+  const items = (cov.setups || []).filter((s) => pick.includes(s.id) && approvalState(cov, s).current).map((s) => ({ setup: s, rec: approvalState(cov, s).latest.setups[s.id] }));
+  const layout = pagePanels(items.length, EP.fmt);
+  const pageCount = 1 + layout.pages.length;
+  const prompt = items.length ? seedancePagesPrompt({ room, marks: cov.marks || [], poses: COV_ROOMS.poses, shot, style: EP.style, fmt: EP.fmt, items, pageCount }) : "";
+  const make = el("button", "primary", items.length ? `MAKE ${pageCount} PAGES (${items.length} PANELS)` : "PICK RENDERED SETUPS");
+  make.disabled = !items.length;
+  const st = el("div", "mini");
+  make.onclick = async () => {
+    make.disabled = true;
+    try {
+      st.textContent = "Composing pages…";
+      const blobs = await composeCoveragePages({ shot, cov, room, items, layout, pageCount });
+      const { version } = await post("/api/episode/coverage/pages/start", { dir: EP.dir, shotId: shot.id });
+      for (const [i, b] of blobs.entries()) {
+        st.textContent = `Saving page ${i + 1}/${blobs.length}…`;
+        const q = `dir=${encodeURIComponent(EP.dir)}&shotId=${encodeURIComponent(shot.id)}&version=${version}&n=${i + 1}`;
+        const res = await fetch(`/api/episode/coverage/pages/page?${q}`, { method: "POST", headers: { "content-type": "application/octet-stream", "x-rcs-ui": "1" }, body: b });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `page ${i + 1} failed`);
+      }
+      await post("/api/episode/coverage/pages/finish", { dir: EP.dir, shotId: shot.id, version, prompt, panels: items.map((it, i) => ({ n: i + 1, setupId: it.setup.id, version: approvalState(cov, it.setup).latest.version })) });
+      await reloadEpisode(shot.id);
+    } catch (e) { make.disabled = false; st.textContent = ""; fail(e); }
+  };
+  box.append(el("div", "rc-actions"), st);
+  box.querySelector(".rc-actions").append(make);
+  const last = (cov.pages || []).slice(-1)[0];
+  if (last) {
+    box.append(el("div", "rc-covsub", `LATEST: ${last.version} · ${last.pages.length} PAGES · ${new Date(last.at).toLocaleString()}`));
+    const strip = el("div", "pages");
+    last.pages.forEach((p, i) => { const a = el("a"); a.href = mediaURL(p); a.target = "_blank"; a.title = `Page ${i + 1}: open full size`; const im = el("img"); im.src = mediaURL(p, 600); a.append(im); strip.append(a); });
+    box.append(strip);
+    const ta = el("textarea"); ta.readOnly = true; ta.rows = 10; ta.value = "Loading prompt.txt…";
+    fetch(mediaURL(last.promptFile)).then((r) => r.text()).then((t) => { ta.value = t.trimEnd(); }).catch(() => { ta.value = "(prompt.txt not readable)"; });
+    const acts = el("div", "rc-actions");
+    const cp = el("button", null, "COPY PROMPT"); cp.onclick = () => navigator.clipboard.writeText(ta.value).then(() => { cp.textContent = "COPIED ✓"; }).catch(() => ta.select());
+    const cf = el("button", null, "COPY FOLDER PATH"); cf.onclick = () => navigator.clipboard.writeText(last.dir).catch(() => {});
+    acts.append(cp, cf);
+    box.append(ta, acts, el("div", "mini", `In Seedance (references mode): attach the ${last.pages.length} pages in order with the character and location references, and paste the prompt. Folder: ${last.dir}`));
+  } else if (items.length) {
+    const ta = el("textarea"); ta.readOnly = true; ta.rows = 8; ta.value = prompt;
+    box.append(el("div", "rc-covsub", "PROMPT THAT WILL BE SAVED"), ta);
+  }
+  return box;
+}
+
+function wrapLines(ctx, text, maxW) {
+  const out = [];
+  for (const para of String(text || "").split("\n")) {
+    let line = "";
+    for (const w of para.split(/\s+/)) {
+      const t = line ? `${line} ${w}` : w;
+      if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t;
+    }
+    out.push(line);
+  }
+  return out;
+}
+function drawText(ctx, text, x, y, maxW, lineH, maxLines = 99) {
+  const lines = wrapLines(ctx, text, maxW);
+  lines.slice(0, maxLines).forEach((l, i) => ctx.fillText(i === maxLines - 1 && lines.length > maxLines ? `${l.replace(/.{1}$/, "")}…` : l, x, y + i * lineH));
+  return y + Math.min(lines.length, maxLines) * lineH;
+}
+const loadImg = (src) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error(`couldn't load ${src}`)); im.src = src; });
+
+async function composeCoveragePages({ shot, cov, room, items, layout, pageCount }) {
+  await Promise.all(["600 40px Inter", "400 40px Inter", "500 32px 'JetBrains Mono'"].map((f) => document.fonts.load(f).catch(() => {})));
+  const poses = COV_ROOMS.poses;
+  const [aw, ah] = String(EP.fmt || "9:16").split(":").map(Number);
+  const series = (EP.name || "").split(" — ")[0];
+  const { w: W, h: H, margin: M, header: HD, footer: FT, gap: G } = PAGE;
+  const INK = "#111", DIM = "#666", RED = "#b8344a", SANS = "Inter, sans-serif", MONO = "'JetBrains Mono', monospace";
+  const marks = cov.marks || [];
+  const page = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, W, H); x.textBaseline = "top"; return [c, x]; };
+  const head = (x, n) => {
+    x.fillStyle = INK; x.font = `600 56px ${SANS}`; x.fillText(`${series} · ${EP.name.split(" — ").slice(1).join(" — ") || ""}`.replace(/ · $/, ""), M, M - 40);
+    x.font = `500 30px ${MONO}`; x.fillStyle = DIM;
+    x.fillText(`STORYBOARD · COVERAGE OF SHOT ${shotCode(shot)} · ${room.name} · PAGE ${n}/${pageCount}`, M, M + 34);
+    x.strokeStyle = "#ccc"; x.lineWidth = 2; x.beginPath(); x.moveTo(M, M + 90); x.lineTo(W - M, M + 90); x.stroke();
+  };
+  const foot = (x) => {
+    const y = H - M - 40;
+    x.strokeStyle = "#ccc"; x.beginPath(); x.moveTo(M, y - 24); x.lineTo(W - M, y - 24); x.stroke();
+    let cx = M; x.font = `500 28px ${MONO}`;
+    for (const m of marks) {
+      x.fillStyle = `rgb(${(m.color || [0.8, 0.8, 0.8]).map((c) => Math.round(c * 255)).join(",")})`; x.fillRect(cx, y + 4, 26, 26);
+      x.fillStyle = INK; const t = `${m.name} = ${markColorName(m.color)} mannequin`; x.fillText(t, cx + 36, y + 2); cx += x.measureText(t).width + 80;
+    }
+    x.fillStyle = DIM; x.fillText("Grey shapes and mannequins are placeholders for blocking only. Each new shot number is a cut.", cx, y + 2);
+  };
+  const out = [];
+  // Page 1: layout note + plan + panel list.
+  {
+    const [c, x] = page(); head(x, 1);
+    const svgEl = document.querySelector(".rc-covsvg svg");
+    if (svgEl) {
+      const clone = svgEl.cloneNode(true);
+      const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+      style.textContent = ".wall{fill:#3a3530}.obj{fill:#ddd;stroke:#888;stroke-width:1}.lbl{fill:#444;font:11px monospace;text-anchor:middle;dominant-baseline:middle}.wall-n{fill:#555;font:12px monospace;text-anchor:middle}.door{stroke:#b07a48;stroke-width:4}.swing{stroke:#b07a48;fill:none;stroke-dasharray:3 3}.axis{stroke:#d0394f;stroke-width:2;stroke-dasharray:8 6}.mk{font:600 13px sans-serif}.fov{stroke:#777;fill:none}.body{fill:#fff;stroke:#333;stroke-width:1.5}.cl{fill:#111;font:700 12px monospace;text-anchor:middle}.aim,.aimline,.fh{display:none}rect[fill='#141414']{fill:#f4f4f4}";
+      clone.insertBefore(style, clone.firstChild);
+      const vb = clone.viewBox.baseVal;
+      clone.setAttribute("width", vb.width); clone.setAttribute("height", vb.height);
+      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }));
+      try {
+        const im = await loadImg(url);
+        const boxH = H - M - HD - FT - M, boxW = 1200, sc = Math.min(boxW / im.width, boxH / im.height);
+        x.drawImage(im, M, M + HD - 40, im.width * sc, im.height * sc);
+      } finally { URL.revokeObjectURL(url); }
+    }
+    let y = M + HD - 40, tx = M + 1300, tw = W - M - tx;
+    x.fillStyle = RED; x.font = `600 44px ${SANS}`; x.fillText("LAYOUT NOTE", tx, y); y += 70;
+    x.fillStyle = INK; x.font = `400 34px ${SANS}`;
+    const walls = room.walls || {};
+    y = drawText(x, `${room.name}: about ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m. The plan is seen from above with ${walls.S || "the front wall"} at the bottom.`, tx, y, tw, 46) + 20;
+    for (const k of ["N", "E", "S", "W"]) if (walls[k]) y = drawText(x, `${k}: ${walls[k]}`, tx, y, tw, 46);
+    y += 20;
+    for (const m of marks) y = drawText(x, `${m.name}: ${((poses[m.pose] || {}).label || m.pose || "").toLowerCase()}${m.look ? `, looking at ${(marks.find((o) => o.key === m.look) || {}).name || m.look}` : ""}.`, tx, y, tw, 46);
+    y = drawText(x, "Cameras (letters on the plan) all stay on one side of the red 180° line.", tx, y + 20, tw, 46) + 30;
+    x.fillStyle = RED; x.font = `600 44px ${SANS}`; x.fillText("SHOTS", tx, y); y += 70;
+    x.fillStyle = INK; x.font = `400 32px ${SANS}`;
+    items.forEach((it, i) => { y = drawText(x, `${i + 1}  ·  camera ${it.setup.id[0]}  ·  ${it.setup.name}`, tx, y, tw, 44, 2); });
+    foot(x); out.push(c);
+  }
+  // Panel pages.
+  const imgs = await Promise.all(items.map((it) => loadImg(mediaURL(it.rec.files.layout))));
+  for (const [pi, idxs] of layout.pages.entries()) {
+    const [c, x] = page(); head(x, pi + 2);
+    idxs.forEach((idx, k) => {
+      const col = k % layout.cols, row = Math.floor(k / layout.cols);
+      const px = M + col * (layout.pw + G), py = M + HD - 40 + row * (layout.ph + layout.textH + G);
+      const im = imgs[idx], sc = Math.max(layout.pw / im.width, layout.ph / im.height);
+      x.save(); x.beginPath(); x.rect(px, py, layout.pw, layout.ph); x.clip();
+      x.drawImage(im, px + (layout.pw - im.width * sc) / 2, py + (layout.ph - im.height * sc) / 2, im.width * sc, im.height * sc); x.restore();
+      x.strokeStyle = INK; x.lineWidth = 3; x.strokeRect(px, py, layout.pw, layout.ph);
+      x.fillStyle = RED; x.fillRect(px, py, 110, 64); x.fillStyle = "#fff"; x.font = `600 40px ${SANS}`; x.fillText(`${idx + 1}A`, px + 16, py + 12);
+      const t = panelText(room, items[idx].setup, items[idx].rec, marks, poses, [aw || 9, ah || 16]);
+      let ty = py + layout.ph + 22;
+      x.fillStyle = INK; x.font = `600 36px ${SANS}`; ty = drawText(x, `SHOT ${idx + 1} — ${t.title}`, px, ty, layout.pw, 46, 2) + 8;
+      x.font = `500 26px ${MONO}`; x.fillStyle = DIM; ty = drawText(x, t.cam, px, ty, layout.pw, 36, 3) + 10;
+      x.font = `400 28px ${SANS}`; x.fillStyle = INK;
+      if (t.where) ty = drawText(x, t.where, px, ty, layout.pw, 38, 4) + 6;
+      for (const p of t.people) ty = drawText(x, p, px, ty, layout.pw, 38, 2);
+    });
+    foot(x); out.push(c);
+  }
+  return Promise.all(out.map((c) => new Promise((res) => c.toBlob(res, "image/png"))));
+}
+
+// Step 4 part 3: generate the keyframe in the app, on a CONNECTED service.
+// One aggregator is enough: models only some service you haven't connected
+// sells are greyed out with what they need; a pick on a service you don't have
+// is sent through one you do (same model), and the button says so and the price.
+let KF_PICK = (() => { try { return localStorage.getItem("rcs-kf-model") || null; } catch { return null; } })();
+function coverageKeyframeGenerate(shot, chars) {
+  const box = el("div", "rc-covkf-gen");
+  box.append(el("div", "rc-covsub", "OR · GENERATE IT HERE (same images, same prompt)"));
+  const row = el("div", "rc-actions");
+  const sel = el("select");
+  const go = el("button", "primary", "GENERATE");
+  const why = el("div", "mini");
+  row.append(sel, go);
+  box.append(row, why);
+  const results = el("div", "rc-covkf-res");
+  box.append(results);
+  const beat = (shot.beats || []).find((b) => b.keyframe);
+  (shot.coverageFrom.keyframes || []).slice().reverse().forEach((k) => {
+    const f = el("figure");
+    const a = el("a"); a.href = mediaURL(k.path); a.target = "_blank";
+    const im = el("img"); im.src = mediaURL(k.path, 300); a.append(im);
+    const inUse = beat && beat.frame && beat.frame.path === k.path;
+    const use = el("button", inUse ? "on" : null, inUse ? "✓ STORYBOARD" : "USE AS STORYBOARD");
+    use.disabled = inUse || !beat;
+    use.onclick = async () => { try { await post("/api/episode/beat/frame", { dir: EP.dir, shotId: shot.id, beatId: beat.id, path: k.path, approved: false, driver: k.via, model: k.model }); await reloadEpisode(shot.id); } catch (e) { fail(e); } };
+    f.append(a, el("figcaption", null, `${k.via} · $${Number(k.usd).toFixed(3)}${k.routedFrom ? " · rerouted" : ""}`), use);
+    results.append(f);
+  });
+  let fam = [];
+  const quote = async () => {
+    const q = await api(`/api/episode/coverage/keyframe/quote?dir=${encodeURIComponent(EP.dir)}&modelId=${encodeURIComponent(sel.value || "")}`);
+    fam = q.families;
+    return q;
+  };
+  const paint = (q) => {
+    const fm = fam.find((f) => f.rows.some((r) => r.id === sel.value));
+    if (!fm || !fm.usable || !q.route) {
+      go.disabled = true; go.textContent = "GENERATE";
+      why.textContent = fm ? `Needs ${fm.needs.join(" or ")} — connect one in Settings → Connections.` : "Pick a model.";
+      return;
+    }
+    const used = fm.rows.find((r) => r.id === q.route.modelId);
+    const usd = q.estimate.usd;
+    go.disabled = false;
+    go.textContent = `GENERATE · ${usd < 0.01 ? "<$0.01" : `~$${usd.toFixed(3)}`}`;
+    why.textContent = `Via ${used.via} (${q.estimate.confidence === "list" || q.estimate.confidence === "exact" ? "list price" : q.estimate.confidence === "live" ? "live price" : "estimate"}). ${fm.rows.filter((r) => r.ready).length > 1 ? "The cheapest connected service is used." : ""} Charged to this shot; it becomes the storyboard only when you pick it.`;
+  };
+  (async () => {
+    try {
+      const q0 = await quote();
+      fam.forEach((f) => {
+        const o = new Option(f.usable ? `${f.label} — from $${Math.min(...f.rows.filter((r) => r.ready).map((r) => r.rate)).toFixed(3)}` : `${f.label} (needs ${f.needs.join(" or ")})`, f.pick);
+        o.disabled = !f.usable;
+        sel.append(o);
+      });
+      const usable = fam.filter((f) => f.usable);
+      const keep = KF_PICK && fam.some((f) => f.usable && f.rows.some((r) => r.id === KF_PICK)) ? fam.find((f) => f.rows.some((r) => r.id === KF_PICK)).pick : null;
+      sel.value = keep || (usable[0] && usable[0].pick) || "";
+      if (!usable.length) { go.disabled = true; why.textContent = "No image service is connected. Connect Atlas, Sume or fal (any one is enough) in Settings → Connections, or use the ChatGPT package above."; return; }
+      paint(await quote());
+      void q0;
+    } catch (e) { why.textContent = e.message; }
+  })();
+  sel.onchange = async () => { try { localStorage.setItem("rcs-kf-model", sel.value); } catch { /* per-viewer only */ } KF_PICK = sel.value; paint(await quote()); };
+  go.onclick = async () => {
+    go.disabled = true; const label = go.textContent; go.textContent = "GENERATING… (up to a minute)";
+    try {
+      await post("/api/episode/coverage/keyframe", { dir: EP.dir, shotId: shot.id, modelId: sel.value, chars });
+      await refreshShellVersions();
+      await reloadEpisode(shot.id);
+    } catch (e) { go.disabled = false; go.textContent = label; fail(e); }
+  };
+  return box;
 }

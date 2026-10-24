@@ -326,6 +326,8 @@ export function undoEpisode(relDir) {
     const cur = JSON.parse(JSON.stringify(ep));
     for (const k of Object.keys(ep)) delete ep[k];
     Object.assign(ep, snap, { ledger: cur.ledger, jobs: cur.jobs, exports: cur.exports });
+    // Coverage conversations with Claude are paid: undo keeps the current ones.
+    if (cur.claude && cur.claude.coverage) ep.claude = { ...(ep.claude || {}), coverage: cur.claude.coverage };
     const curShots = new Map((cur.shots || []).map((s) => [s.id, s]));
     // Generated takes (paid) always come from the current file. Imported or
     // reused clips cost nothing and are an edit like any other, so those
@@ -352,6 +354,13 @@ export function undoEpisode(relDir) {
         s.sfx = s.sfx || { prompt: c.sfx.prompt, takes: [], useId: null };
         const have = new Set((s.sfx.takes || []).map((t) => t.id));
         s.sfx.takes = [...(s.sfx.takes || []), ...c.sfx.takes.filter((t) => !have.has(t.id))];
+      }
+      // Keyframes generated from a coverage hand-off are paid: undo keeps them.
+      if (c && c.coverageFrom && (c.coverageFrom.keyframes || []).length && s.coverageFrom) s.coverageFrom = { ...s.coverageFrom, keyframes: c.coverageFrom.keyframes };
+      // Coverage renders are files on disk (free, local Blender): undo keeps
+      // the current list even when it rolls the setups back, or past the start.
+      if (c && c.coverage && ((c.coverage.renders || []).length || (c.coverage.pages || []).length)) {
+        s.coverage = { ...(s.coverage || {}), renders: c.coverage.renders || [], pages: c.coverage.pages || [] };
       }
     }
     await fs.unlink(newest);

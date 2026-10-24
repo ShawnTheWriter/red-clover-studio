@@ -19,7 +19,7 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import * as store from "./store.js";
-import { estimateVideoUSD, videoModel, estimateImageUSD, imageModel, estimateLipsyncUSD, lipsyncModel, LIPSYNC_SYNC_MODES, modelShort, referenceUSD, refVideoUSD, cheapestRoute, upscaleModel, estimateUpscaleUSD, UPSCALE_TARGETS, finishModel, estimateFinishUSD, FINISH_MODELS, VIAS } from "./rates.js";
+import { estimateVideoUSD, videoModel, estimateImageUSD, imageModel, estimateLipsyncUSD, lipsyncModel, LIPSYNC_SYNC_MODES, modelShort, referenceUSD, refVideoUSD, cheapestRoute, cheapestImageRoute, upscaleModel, estimateUpscaleUSD, UPSCALE_TARGETS, finishModel, estimateFinishUSD, FINISH_MODELS, VIAS } from "./rates.js";
 import { probe } from "./ffprobe.js";
 import { trimmedCopy, normalizeUpscaled } from "./upscale.js";
 import { trimSpans, spansDuration, isWholeTake } from "../shared/trim.js";
@@ -73,6 +73,38 @@ export const drivers = {
   comfy: new ComfyDriver(),
   mock: new MockDriver(),
 };
+
+// ---------- Coverage Generator step 4 part 3: keyframe from the hand-off ----------
+// The same images and prompt as the ChatGPT package, sent to an image model on
+// a CONNECTED service (routeStillModel). Charged per image to the shot; the
+// result is listed on shot.coverageFrom.keyframes (no undo snapshot: it's paid)
+// and only becomes the storyboard when the user picks it.
+export function quoteCoverageKeyframe(dir, modelId) {
+  const ready = (driver) => { const d = drivers[driver]; return !!(d && d.status().ready); };
+  const route = modelId && imageModel(modelId) ? routeStillModel(modelId) : null;
+  return { route, estimate: route ? estimateImageUSD(route.modelId) : null, usable: route ? ready(imageModel(route.modelId).driver) : false };
+}
+export async function generateCoverageKeyframe({ dir, shotId, modelId, images, prompt, setupId }) {
+  const ep = await store.loadEpisode(dir);
+  const shot = (ep.shots || []).find((s) => s.id === shotId);
+  if (!shot || !shot.coverageFrom) throw Object.assign(new Error("this shot wasn't made from coverage"), { status: 400 });
+  const { model, d, endpoint, modelId: usedId, routedFrom } = resolveStillModel(modelId, true);
+  const est = estimateImageUSD(usedId);
+  checkStillBudget(ep, est);
+  const refs = images.slice(0, model.maxRefs || images.length).map((p) => store.safeResolve(p));
+  const outAbs = await uniqueStillPath(dir, "03_storyboard", `keyframe_${shotId}_${setupId}`, ".png");
+  await d.editImage({ prompt, referenceImages: refs, outPath: outAbs, endpoint, fmt: ep.fmt, modelId: usedId, params: model.fixedParams });
+  const rec = { path: store.relToRoot(outAbs), model: usedId, via: model.via || model.driver, usd: round2(est.usd), routedFrom, at: new Date().toISOString(), refs: refs.length };
+  await store.withEpisode(dir, (ep2) => {
+    const s2 = (ep2.shots || []).find((x) => x.id === shotId);
+    if (s2 && s2.coverageFrom) s2.coverageFrom.keyframes = [...(s2.coverageFrom.keyframes || []), rec];
+    ep2.ledger = ep2.ledger || { budgetCapUSD: 25, confirmAboveUSD: 2, spentUSD: 0, entries: [] };
+    ep2.ledger.spentUSD = round2((ep2.ledger.spentUSD || 0) + est.usd);
+    ep2.ledger.entries.push({ at: rec.at, kind: "image", driver: model.driver, model: usedId, shotId, note: "coverage keyframe", path: rec.path,
+      estimateUSD: round2(est.usd), actualUSD: null, chargedUSD: round2(est.usd), outcome: "done", driftUSD: null });
+  });
+  return { ...rec, ledger: ledgerState(await store.loadEpisode(dir)) };
+}
 
 export function driverStatus() {
   const out = {};
@@ -808,12 +840,19 @@ function requireReadyDriver(driverName) {
 // instance and, for fal models, the specific endpoint for this call (text-to-
 // image vs. edit — fal doesn't share one suffix across model families, so
 // that mapping lives on the model entry, not guessed here).
-function resolveStillModel(modelId, hasReferences) {
+// A pick on a service that isn't connected moves to one that is (same model);
+// `modelId` in the result is the row actually used, for the estimate and the ledger.
+export function routeStillModel(modelId) {
+  return cheapestImageRoute(modelId, (driver) => { const d = drivers[driver]; return !!(d && d.status().ready); });
+}
+function resolveStillModel(modelIdIn, hasReferences) {
+  if (!imageModel(modelIdIn)) throw Object.assign(new Error(`unknown still model "${modelIdIn}" — check rates.js IMAGE_MODELS`), { status: 400 });
+  const route = routeStillModel(modelIdIn);
+  const modelId = route.modelId;
   const model = imageModel(modelId);
-  if (!model) throw Object.assign(new Error(`unknown still model "${modelId}" — check rates.js IMAGE_MODELS`), { status: 400 });
   const d = requireReadyDriver(model.driver);
   const endpoint = model.endpoints ? (hasReferences ? model.endpoints.edit : model.endpoints.generate) : undefined;
-  return { model, d, endpoint };
+  return { model, d, endpoint, modelId, routedFrom: route.routed ? modelIdIn : null };
 }
 
 export async function generateStill({ dir, shotId, beatId, modelId = "gemini-3.1-flash-image-preview" }) {
@@ -826,23 +865,23 @@ export async function generateStill({ dir, shotId, beatId, modelId = "gemini-3.1
     .filter(Boolean)
     .map((p) => store.safeResolve(p));
 
-  const { model, d, endpoint } = resolveStillModel(modelId, refPaths.length > 0);
-  const est = estimateImageUSD(modelId);
+  const { model, d, endpoint, modelId: usedId } = resolveStillModel(modelId, refPaths.length > 0);
+  const est = estimateImageUSD(usedId);
   checkStillBudget(ep, est);
 
   const outAbs = await uniqueStillPath(dir, "03_storyboard", beatFrameName(shot, beat, idx), ".png");
   const result = refPaths.length
-    ? await d.editImage({ prompt, referenceImages: refPaths, outPath: outAbs, endpoint, fmt: ep.fmt })
-    : await d.generateImage({ prompt, outPath: outAbs, endpoint, fmt: ep.fmt });
+    ? await d.editImage({ prompt, referenceImages: refPaths, outPath: outAbs, endpoint, fmt: ep.fmt, modelId: usedId, params: model.fixedParams })
+    : await d.generateImage({ prompt, outPath: outAbs, endpoint, fmt: ep.fmt, modelId: usedId, params: model.fixedParams });
 
   const frame = {
     path: store.relToRoot(outAbs),
     approved: false,
     generatedAt: new Date().toISOString(),
     driver: model.driver,
-    model: modelId,
+    model: usedId,
   };
-  await chargeStill(dir, shotId, beatId, frame, est, model.driver, modelId);
+  await chargeStill(dir, shotId, beatId, frame, est, model.driver, usedId);
 
   return { shotId, beatId, frame, referencesUsed: refPaths.length, promptUsed: prompt, ledger: ledgerState(await store.loadEpisode(dir)) };
 }
@@ -860,8 +899,8 @@ export async function refineStill({ dir, shotId, beatId, instruction, modelId = 
   const { shot, beat, idx } = requireBoardableBeat(ep, shotId, beatId);
   if (!beat.frame || !beat.frame.path) throw Object.assign(new Error("no existing still on this beat to refine — generate one first"), { status: 400 });
 
-  const { model, d, endpoint } = resolveStillModel(modelId, true);
-  const est = estimateImageUSD(modelId);
+  const { model, d, endpoint, modelId: usedId } = resolveStillModel(modelId, true);
+  const est = estimateImageUSD(usedId);
   checkStillBudget(ep, est);
 
   const basePrompt = resolveNano(shot, ep, beat);
@@ -878,16 +917,16 @@ REVISION of the first reference image (the previous generation for this shot): $
   const referenceImages = [previousAbs, ...otherRefPaths];
 
   const outAbs = await uniqueStillPath(dir, "03_storyboard", beatFrameName(shot, beat, idx), ".png");
-  const result = await d.editImage({ prompt, referenceImages, outPath: outAbs, endpoint, fmt: ep.fmt });
+  const result = await d.editImage({ prompt, referenceImages, outPath: outAbs, endpoint, fmt: ep.fmt, modelId: usedId, params: model.fixedParams });
 
   const frame = {
     path: store.relToRoot(outAbs),
     approved: false,
     generatedAt: new Date().toISOString(),
     driver: model.driver,
-    model: modelId,
+    model: usedId,
   };
-  await chargeStill(dir, shotId, beatId, frame, est, model.driver, modelId, { instruction: instruction.trim(), revisionOf: beat.frame.path });
+  await chargeStill(dir, shotId, beatId, frame, est, model.driver, usedId, { instruction: instruction.trim(), revisionOf: beat.frame.path });
 
   return { shotId, beatId, frame, referencesUsed: referenceImages.length, promptUsed: prompt, ledger: ledgerState(await store.loadEpisode(dir)) };
 }
@@ -1280,10 +1319,10 @@ export async function generateAssetImages({ dir, assetId, prompt, modelId = "gem
     .filter((a) => a && a.path)
     .map((a) => store.safeResolve(a.path)))];
 
-  const { model, d, endpoint } = resolveStillModel(modelId, refPaths.length > 0);
-  const est = estimateImageUSD(modelId, n);
+  const { model, d, endpoint, modelId: usedId } = resolveStillModel(modelId, refPaths.length > 0);
+  const est = estimateImageUSD(usedId, n);
   checkStillBudget(ep, est);
-  const per = estimateImageUSD(modelId, 1);
+  const per = estimateImageUSD(usedId, 1);
 
   const base = `${slugifyName(asset.name)}${asset.angle ? `_${slugifyName(asset.angle)}` : ""}`;
   // A series card's images live with the series, not inside one episode.
@@ -1292,15 +1331,15 @@ export async function generateAssetImages({ dir, assetId, prompt, modelId = "gem
   const paths = [];
   for (let i = 0; i < n; i++) {
     const outAbs = await uniqueStillPath(outDir, "02_assets/generated", base, ".png");
-    if (refPaths.length) await d.editImage({ prompt: fullPrompt, referenceImages: refPaths, outPath: outAbs, endpoint, fmt: fmt || ep.fmt });
-    else await d.generateImage({ prompt: fullPrompt, outPath: outAbs, endpoint, fmt: fmt || ep.fmt });
+    if (refPaths.length) await d.editImage({ prompt: fullPrompt, referenceImages: refPaths, outPath: outAbs, endpoint, fmt: fmt || ep.fmt, modelId: usedId, params: model.fixedParams });
+    else await d.generateImage({ prompt: fullPrompt, outPath: outAbs, endpoint, fmt: fmt || ep.fmt, modelId: usedId, params: model.fixedParams });
     const rel = store.relToRoot(outAbs);
     paths.push(rel);
     await store.withEpisode(dir, (ep2) => {
       ep2.ledger = ep2.ledger || { budgetCapUSD: 25, confirmAboveUSD: 2, spentUSD: 0, entries: [] };
       ep2.ledger.spentUSD = round2((ep2.ledger.spentUSD || 0) + per.usd);
       ep2.ledger.entries.push({
-        at: new Date().toISOString(), kind: "image", driver: model.driver, model: modelId,
+        at: new Date().toISOString(), kind: "image", driver: model.driver, model: usedId,
         assetId, path: rel, estimateUSD: round2(per.usd), actualUSD: null, chargedUSD: round2(per.usd),
         outcome: "done", driftUSD: null,
       });

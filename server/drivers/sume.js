@@ -24,7 +24,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { BaseDriver } from "./base.js";
 import { FalDriver } from "./fal.js";
-import { videoModel } from "../rates.js";
+import { videoModel, imageModel } from "../rates.js";
 
 export const SUME_API = "https://api.sume.com";
 
@@ -123,6 +123,51 @@ export class SumeDriver extends BaseDriver {
     if (!id) throw new Error(`Sume submit returned no job id: ${JSON.stringify(d).slice(0, 300)}`);
     return { jobId: id, statusUrl: d.status_url || `${this.base}/v1/jobs/${id}/status`, responseUrl: d.result_url || `${this.base}/v1/jobs/${id}/result`, ...uploaded };
   }
+
+  // ---------- still images (GPT Image 2; 2026-10-24) ----------
+  // POST /v1/image-router/generate { model, prompt, image_urls (1–16), quality,
+  // aspect_ratio } -> 202 job; poll its status, then the result's artifacts. A
+  // failed job is refunded. Blocks and downloads, like the other image drivers.
+  async #runImage({ prompt, referenceImages = [], outPath, modelId, fmt }) {
+    if (!this.key) throw new Error("SUME_API_KEY not set");
+    const m = imageModel(modelId) || {};
+    const s = m.sume;
+    if (!s) throw new Error(`${modelId} has no Sume settings in rates.js`);
+    const body = { model: s.model, prompt, aspect_ratio: fmt === "16:9" ? "16:9" : "9:16", ...(s.fixed || {}) };
+    if (referenceImages.length) {
+      const urls = [];
+      for (const p of referenceImages.slice(0, m.maxRefs || 16)) urls.push(await this.uploadFile(await local.prepareReference(p, 1536, 2.5)));
+      body.image_urls = urls;
+    }
+    const res = await this.fetch(`${this.base}/v1/image-router/generate`, { method: "POST", headers: this.headers({ "content-type": "application/json", "idempotency-key": crypto.randomUUID() }), body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(`Sume image submit failed: ${res.status} ${await res.text()}`);
+    const d = (await res.json()).data || {};
+    const id = d.job && d.job.id;
+    if (!id) throw new Error(`Sume image submit returned no job id: ${JSON.stringify(d).slice(0, 300)}`);
+    const statusUrl = d.status_url || `${this.base}/v1/jobs/${id}/status`;
+    const resultUrl = d.result_url || `${this.base}/v1/jobs/${id}/result`;
+    const deadline = Date.now() + (this.config.imageTimeoutMs || 240000);
+    for (;;) {
+      if (Date.now() > deadline) throw new Error("Sume image timed out after 4 minutes");
+      const r = await this.fetch(statusUrl, { headers: this.headers() });
+      if (!r.ok) throw new Error(`Sume image status failed: ${r.status} ${await r.text()}`);
+      const sd = (await r.json()).data || {};
+      const st = String(sd.sume_status || sd.status || "").toLowerCase();
+      if (st === "completed") {
+        const rr = await this.fetch(resultUrl, { headers: this.headers() });
+        if (!rr.ok) throw new Error(`Sume image result failed: ${rr.status} ${await rr.text()}`);
+        const res2 = ((await rr.json()).data || {}).result || {};
+        const art = (res2.artifacts || []).find((x) => !x.type || String(x.type).includes("image")) || (res2.artifacts || [])[0];
+        if (!art || !art.url) throw new Error(`Sume image: completed but no image — ${JSON.stringify(res2).slice(0, 300)}`);
+        await local.download(art.url, outPath);
+        return { path: outPath, meta: { model: s.model, jobId: id } };
+      }
+      if (st === "failed" || st === "canceled" || st === "cancelled") throw Object.assign(new Error(`Sume image ${st} (refunded by Sume)`), { noCharge: true });
+      await new Promise((ok) => setTimeout(ok, this.config.pollMs ?? 2000));
+    }
+  }
+  async generateImage({ prompt, outPath, modelId, fmt }) { return this.#runImage({ prompt, outPath, modelId, fmt }); }
+  async editImage({ prompt, referenceImages = [], outPath, modelId, fmt }) { return this.#runImage({ prompt, referenceImages, outPath, modelId, fmt }); }
 
   // Upscale a finished clip with Topaz Video (video-router, video_url + upscale{}).
   // Sume wants the clip's length in whole seconds and bills double when no frame rate

@@ -419,10 +419,11 @@ export class FalDriver extends BaseDriver {
   }
 
   // `endpoint` is the literal fal path — rates.js's IMAGE_MODELS[].endpoints.generate.
-  async generateImage({ prompt, outPath, endpoint, fmt }) {
+  async generateImage({ prompt, outPath, endpoint, fmt, params }) {
     if (!this.key) throw new Error("FAL_KEY not set");
     if (!endpoint) throw new Error("fal generateImage needs an endpoint — check rates.js IMAGE_MODELS");
-    const input = { prompt };
+    // params: the row's fixedParams (e.g. GPT Image 2's quality).
+    const input = { prompt, ...(params || {}) };
     const size = this.#imageSizeFor(endpoint, fmt);
     if (size) input.image_size = size;
     const sub = await this.#submitImage(endpoint, input);
@@ -436,12 +437,12 @@ export class FalDriver extends BaseDriver {
   // `endpoint` is rates.js's IMAGE_MODELS[].endpoints.edit. `referenceImages`
   // are absolute local paths — uploaded to fal storage first, same as a video
   // keyframe.
-  async editImage({ prompt, referenceImages = [], outPath, endpoint, fmt }) {
+  async editImage({ prompt, referenceImages = [], outPath, endpoint, fmt, params }) {
     if (!this.key) throw new Error("FAL_KEY not set");
     if (!endpoint) throw new Error("fal editImage needs an endpoint — check rates.js IMAGE_MODELS");
     const imageUrls = [];
     for (const ref of referenceImages) imageUrls.push(await this.uploadFile(ref));
-    const input = { prompt, image_urls: imageUrls };
+    const input = { prompt, image_urls: imageUrls, ...(params || {}) };
     const size = this.#imageSizeFor(endpoint, fmt);
     if (size) input.image_size = size;
     const sub = await this.#submitImage(endpoint, input);

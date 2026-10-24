@@ -23,6 +23,7 @@ import { resolveStartEndBeats, resolveVideoPrompt, usableHold } from "../shared/
 import { parseScreenplay } from "../shared/screenplay.js";
 import { SIZES, ANGLES, MOVES, LENSES } from "../shared/grammar.js";
 import { newShot, newBeat, renumberScene } from "../shared/schema.js";
+import { frameThirds, approvalState, checkExpectations } from "../shared/coverage.js";
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -514,4 +515,97 @@ export async function draftAsset(dir, { assetId, kind = "hold", intent = "", llm
   // browser until it is saved, used or discarded.
   await keepResult(dir, "assets", `${kind}:${assetId}`, { kind, assetId, text: r.data.text, notes: r.data.notes || [], usd: r.usd, model: r.model, at: new Date().toISOString() });
   return { kind, assetId, text: r.data.text, notes: r.data.notes || [], usd: r.usd, model: r.model, usedImage: !!withImage, usedBible: !!bible, ledger: ledgerState(await store.loadEpisode(dir)) };
+}
+
+// ---------- Coverage Generator step 3b: rearrange the coverage by conversation ----------
+// The creator types what they want ("push B in tighter, Jack stands by the
+// door"); Claude answers with the whole desired state, which the app validates
+// and shows as a PROPOSAL on the plan. Nothing changes until it's accepted.
+const COVERAGE_SYSTEM = `You are a director of photography and first AD blocking coverage for one shot in a real room, for an AI-film storyboard. The creator talks to you; you rearrange the people and the cameras.
+
+Coordinates: metres. x runs west → east, y runs from the room's front wall (y = 0) to its back wall, z is height above the floor. The room's named walls, furniture footprints and landmarks are given; never invent furniture or move it.
+
+People ("marks"): key, name, x, y (the hips' mark on the floor), pose (one of the given pose keys), facing (face_toward = another person's key, or face_deg: 0 = east/+x, 90 = north/+y, counter-clockwise; set the other one to null), look (the key of the person their eyes go to, or null for straight ahead). Keep every existing key; add a person only when asked (a new short key and their name).
+
+Cameras ("setups"): id, name, x, y, z (camera position), aim_x, aim_y, aim_z (the point it looks at, usually a face: heads are about 1.65 m up standing, 1.2 m sitting or crouched, 0.7 m prone with chest up), lens in mm (18–100). Return EVERY camera. A camera you were not asked to change must come back with exactly the same numbers. Keep existing ids; a new camera gets a new id like "F_wide_door".
+
+Rules:
+- Change only what the creator asks for, plus what it forces (if a person moves, cameras that frame them may need to follow; say so).
+- Keep all cameras on one side of the 180° line through the first two people's heads unless the creator asks to cross it (side: 1 or -1 as given; flip it only when asked).
+- Keep cameras inside the room, at least 0.25 m from walls, never inside furniture at their height, and at least 0.3 m from any head.
+- A tighter shot: move closer or use a longer lens; say which you chose. Over-the-shoulder: behind and beside the near person's head, aimed at the far face.
+- reply: 1–4 plain sentences on what you changed and why. notes: anything you couldn't do, doubts, or a question back.
+- expect: for every camera you added or changed, who must be visible in its frame (in_frame, person keys) and who is in the near foreground (foreground, person keys; e.g. the shoulder in an over-the-shoulder). The app renders your cameras in Blender and checks these against what the frame really shows, so only claim what your numbers produce.
+- Each camera comes with what its latest render MEASURED (render_current says whether that render still matches the camera). check_of_your_last_answer lists where your previous expectations held or failed; when one failed, fix it first and say so.`;
+
+const COVERAGE_SCHEMA = (poseKeys) => ({
+  type: "object",
+  properties: {
+    reply: { type: "string" },
+    notes: { type: "array", items: { type: "string" } },
+    side: { type: "integer", enum: [-1, 1] },
+    expect: { type: "array", items: { type: "object", properties: {
+      id: { type: "string" }, in_frame: { type: "array", items: { type: "string" } }, foreground: { type: "array", items: { type: "string" } },
+    }, required: ["id", "in_frame", "foreground"], additionalProperties: false } },
+    marks: { type: "array", items: { type: "object", properties: {
+      key: { type: "string" }, name: { type: "string" }, x: { type: "number" }, y: { type: "number" },
+      pose: { type: "string", enum: poseKeys }, face_toward: { type: ["string", "null"] }, face_deg: { type: ["number", "null"] }, look: { type: ["string", "null"] },
+    }, required: ["key", "name", "x", "y", "pose", "face_toward", "face_deg", "look"], additionalProperties: false } },
+    setups: { type: "array", items: { type: "object", properties: {
+      id: { type: "string" }, name: { type: "string" }, x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+      aim_x: { type: "number" }, aim_y: { type: "number" }, aim_z: { type: "number" }, lens: { type: "number" },
+    }, required: ["id", "name", "x", "y", "z", "aim_x", "aim_y", "aim_z", "lens"], additionalProperties: false } },
+  },
+  required: ["reply", "notes", "side", "expect", "marks", "setups"],
+  additionalProperties: false,
+});
+
+export async function rearrangeCoverage(dir, { shotId, message, room, poses, withRenders = false, llm = DEFAULT_LLM }) {
+  const text = String(message || "").trim();
+  if (!text) throw Object.assign(new Error("type what you want changed"), { status: 400 });
+  const ep = await store.loadEpisode(dir);
+  const shot = (ep.shots || []).find((s) => s.id === shotId);
+  const cov = shot && shot.coverage;
+  if (!cov || !cov.roomId) throw Object.assign(new Error("this shot has no coverage set up"), { status: 404 });
+  const ovr = cov.objects || {};
+  const pieces = (room.objects || []).filter((o) => (o.b || o.c) && !o.ceiling && o.plan !== false && !(ovr[o.name] && ovr[o.name].hidden)).map((o) => {
+    if (o.b) { const [x0, x1, y0, y1, z0, z1] = o.b; return { name: o.label || o.name, kind: o.wall ? "wall" : "furniture", x: [x0, x1], y: [y0, y1], height: [z0, z1] }; }
+    const [x, y, z0, z1, r] = o.c; return { name: o.label || o.name, kind: "furniture", centre: [x, y], radius: r, height: [z0, z1] };
+  });
+  const latest = {};
+  for (const r of cov.renders || []) for (const [id, s] of Object.entries(r.setups || {})) latest[id] = { version: r.version, line: s.line, layout: s.files && s.files.layout, frame: s.frame || [] };
+  const chat = ((ep.claude || {}).coverage || {})[shotId] || { turns: [] };
+  const brief = {
+    shot: { code: `${shot.sceneNum}${shot.shotCode}`, label: shot.label || "", action: shot.action || "", format: ep.fmt || "9:16" },
+    room: { name: room.name, size: room.size, walls: room.walls || {}, pieces, landmarks: (room.landmarks || []).map((l) => l.name), state_overrides: ovr },
+    poses: Object.fromEntries(Object.entries(poses).filter(([k]) => !k.startsWith("_")).map(([k, p]) => [k, { label: p.label, head_height: p.joints.head[2] }])),
+    side: cov.side || 1,
+    marks: (cov.marks || []).map((m) => ({ key: m.key, name: m.name, x: m.x, y: m.y, pose: m.pose, face_toward: m.face && typeof m.face === "object" ? m.face.toward : null, face_deg: m.face && typeof m.face === "object" ? null : m.face, look: m.look || null })),
+    setups: (cov.setups || []).map((s) => {
+      const L = latest[s.id];
+      const t = L ? frameThirds(L.frame) : null;
+      return {
+        id: s.id, name: s.name, kind: s.kind, x: s.pos[0], y: s.pos[1], z: s.pos[2], aim_x: s.target[0], aim_y: s.target[1], aim_z: s.target[2], lens: s.lens, placed_by_hand: s.auto === false,
+        last_render: L ? L.line : null,
+        render_current: approvalState(cov, s).current,
+        measured: L ? { frame_left: t.left, centre: t.centre, frame_right: t.right, people: L.frame.filter((f) => f.kind === "person").map((f) => ({ key: f.key, name: f.name, face_visible: f.face !== false, x: f.x, y: f.y })) } : null,
+      };
+    }),
+    check_of_your_last_answer: chat.lastExpect ? checkExpectations(cov, chat.lastExpect.expect).map((c) => `${c.state.toUpperCase()}: ${c.text}`) : [],
+    conversation_so_far: chat.turns.slice(-8),
+    creator_says: text,
+  };
+  const content = [];
+  if (withRenders) {
+    for (const s of cov.setups || []) {
+      const l = latest[s.id] && latest[s.id].layout;
+      const b = l ? await imageBlock(l) : null;
+      if (b) content.push({ type: "text", text: `Latest render of camera ${s.id} (${s.name}):` }, b);
+    }
+  }
+  content.push({ type: "text", text: JSON.stringify(brief, null, 2) });
+  const poseKeys = Object.keys(poses).filter((k) => !k.startsWith("_"));
+  const r = await charged(dir, `coverage chat ${shot.sceneNum}${shot.shotCode}`, llm, () =>
+    callClaude(llm, { system: COVERAGE_SYSTEM, content, schema: COVERAGE_SCHEMA(poseKeys), effort: "medium" }), shotId);
+  return { data: r.data, usd: r.usd, model: r.model, turns: chat.turns, lastExpect: chat.lastExpect || null };
 }

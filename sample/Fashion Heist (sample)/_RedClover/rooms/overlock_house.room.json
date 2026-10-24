@@ -1,0 +1,1019 @@
+{
+  "format": "rcs-room/1",
+  "id": "overlock_house",
+  "name": "Overlock's house (interior)",
+  "source": "Hand-built floor plan, measured in Blender (2026-10-21)",
+  "size": {
+    "w": 5,
+    "d": 8,
+    "h": 2.45
+  },
+  "walls": {
+    "S": "the front wall (door, shuttered window)",
+    "N": "the back wall (Overlock's bed, coats on hooks)",
+    "W": "the west wall (fireplace, work table)",
+    "E": "the east wall (Serge's bed)"
+  },
+  "materials": {
+    "floor": [
+      0.2,
+      0.13,
+      0.08
+    ],
+    "wall": [
+      0.42,
+      0.36,
+      0.28
+    ],
+    "timber": [
+      0.12,
+      0.08,
+      0.05
+    ],
+    "door": [
+      0.16,
+      0.1,
+      0.06
+    ],
+    "linen": [
+      0.62,
+      0.56,
+      0.46
+    ],
+    "blanket": [
+      0.22,
+      0.24,
+      0.16
+    ],
+    "stone": [
+      0.3,
+      0.29,
+      0.28
+    ],
+    "form": [
+      0.55,
+      0.45,
+      0.32
+    ],
+    "dress": [
+      0.5,
+      0.44,
+      0.36
+    ],
+    "screen": [
+      0.66,
+      0.6,
+      0.5
+    ],
+    "night": [
+      0.03,
+      0.05,
+      0.09,
+      0.8,
+      0.6
+    ],
+    "cobble": [
+      0.06,
+      0.06,
+      0.07,
+      0.25
+    ],
+    "fire": [
+      1,
+      0.45,
+      0.12,
+      0.5,
+      8
+    ],
+    "glass": [
+      0.1,
+      0.14,
+      0.2,
+      0.1,
+      0.3
+    ]
+  },
+  "objects": [
+    {
+      "name": "Floor",
+      "b": [
+        0,
+        5,
+        0,
+        8,
+        -0.05,
+        0
+      ],
+      "m": "floor",
+      "plan": false
+    },
+    {
+      "name": "Ceiling",
+      "b": [
+        0,
+        5,
+        0,
+        8,
+        2.7,
+        2.75
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "Beam0",
+      "b": [
+        0,
+        5,
+        1.1,
+        1.3,
+        2.45,
+        2.67
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "Beam1",
+      "b": [
+        0,
+        5,
+        2.7,
+        2.9,
+        2.45,
+        2.67
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "Beam2",
+      "b": [
+        0,
+        5,
+        4.3,
+        4.5,
+        2.45,
+        2.67
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "Beam3",
+      "b": [
+        0,
+        5,
+        5.9,
+        6.1,
+        2.45,
+        2.67
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "Beam4",
+      "b": [
+        0,
+        5,
+        7.1,
+        7.3,
+        2.45,
+        2.67
+      ],
+      "m": "timber",
+      "plan": false,
+      "ceiling": true
+    },
+    {
+      "name": "WallW",
+      "b": [
+        -0.2,
+        0,
+        0,
+        8,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "WallE",
+      "b": [
+        5,
+        5.2,
+        0,
+        8,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "WallBack",
+      "b": [
+        -0.2,
+        5.2,
+        8,
+        8.2,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "FrontA",
+      "b": [
+        -0.2,
+        1.3,
+        -0.2,
+        0,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "FrontSill",
+      "b": [
+        1.3,
+        1.9,
+        -0.2,
+        0,
+        0,
+        0.9
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "FrontHead",
+      "b": [
+        1.3,
+        1.9,
+        -0.2,
+        0,
+        1.7,
+        2.75
+      ],
+      "m": "wall",
+      "plan": false
+    },
+    {
+      "name": "FrontB",
+      "b": [
+        1.9,
+        2.5,
+        -0.2,
+        0,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "DoorHead",
+      "b": [
+        2.5,
+        3.35,
+        -0.2,
+        0,
+        1.95,
+        2.75
+      ],
+      "m": "wall",
+      "plan": false
+    },
+    {
+      "name": "FrontC",
+      "b": [
+        3.35,
+        5.2,
+        -0.2,
+        0,
+        0,
+        2.75
+      ],
+      "m": "wall",
+      "wall": true
+    },
+    {
+      "name": "Post0",
+      "b": [
+        0.52,
+        0.68,
+        0,
+        0.06,
+        0,
+        2.45
+      ],
+      "m": "timber",
+      "plan": false
+    },
+    {
+      "name": "Post1",
+      "b": [
+        2.12,
+        2.28,
+        0,
+        0.06,
+        0,
+        2.45
+      ],
+      "m": "timber",
+      "plan": false
+    },
+    {
+      "name": "Post2",
+      "b": [
+        3.82,
+        3.98,
+        0,
+        0.06,
+        0,
+        2.45
+      ],
+      "m": "timber",
+      "plan": false
+    },
+    {
+      "name": "WindowGlass",
+      "b": [
+        1.3,
+        1.9,
+        -0.12,
+        -0.1,
+        0.9,
+        1.7
+      ],
+      "m": "glass",
+      "label": "window"
+    },
+    {
+      "name": "ShutterL",
+      "b": [
+        1,
+        1.3,
+        -0.35,
+        -0.3,
+        0.9,
+        1.7
+      ],
+      "m": "door",
+      "plan": false
+    },
+    {
+      "name": "ShutterR",
+      "b": [
+        1.9,
+        2.2,
+        -0.35,
+        -0.3,
+        0.9,
+        1.7
+      ],
+      "m": "door",
+      "plan": false
+    },
+    {
+      "name": "Street",
+      "b": [
+        -3,
+        8,
+        -6,
+        -0.2,
+        -0.06,
+        -0.02
+      ],
+      "m": "cobble",
+      "plan": false
+    },
+    {
+      "name": "NightBackdrop",
+      "b": [
+        -6,
+        11,
+        -6.2,
+        -6,
+        -1,
+        6
+      ],
+      "m": "night",
+      "plan": false
+    },
+    {
+      "name": "DoorHinge",
+      "hinge": [
+        2.5,
+        -0.02,
+        0
+      ],
+      "rotZ": 0
+    },
+    {
+      "name": "Door",
+      "b": [
+        2.5,
+        3.35,
+        -0.07,
+        -0.02,
+        0,
+        1.93
+      ],
+      "m": "door",
+      "parent": "DoorHinge",
+      "label": "door"
+    },
+    {
+      "name": "SergeBedFrame",
+      "b": [
+        3.95,
+        4.9,
+        0.25,
+        2.2,
+        0,
+        0.42
+      ],
+      "m": "timber",
+      "label": "Serge's bed"
+    },
+    {
+      "name": "SergeMattress",
+      "b": [
+        4,
+        4.85,
+        0.3,
+        2.15,
+        0.42,
+        0.55
+      ],
+      "m": "linen",
+      "plan": false
+    },
+    {
+      "name": "SergePillow",
+      "b": [
+        4.1,
+        4.75,
+        0.35,
+        0.6,
+        0.55,
+        0.65
+      ],
+      "m": "linen",
+      "label": "pillow"
+    },
+    {
+      "name": "Blanket",
+      "b": [
+        3.98,
+        4.87,
+        0.65,
+        2.15,
+        0.55,
+        0.6
+      ],
+      "m": "blanket",
+      "plan": false
+    },
+    {
+      "name": "OverlockBed",
+      "b": [
+        0.4,
+        2.9,
+        7,
+        7.95,
+        0,
+        0.5
+      ],
+      "m": "linen",
+      "label": "Overlock's bed"
+    },
+    {
+      "name": "Fireplace",
+      "b": [
+        0,
+        0.55,
+        5.1,
+        6.7,
+        0,
+        1.3
+      ],
+      "m": "stone",
+      "label": "fireplace"
+    },
+    {
+      "name": "Chimney",
+      "b": [
+        0,
+        0.45,
+        5.4,
+        6.4,
+        1.3,
+        2.75
+      ],
+      "m": "stone",
+      "plan": false
+    },
+    {
+      "name": "Fire",
+      "b": [
+        0.45,
+        0.6,
+        5.6,
+        6.2,
+        0.05,
+        0.4
+      ],
+      "m": "fire",
+      "plan": false
+    },
+    {
+      "name": "WorkTable",
+      "b": [
+        0.25,
+        1.15,
+        2,
+        3.9,
+        0,
+        0.78
+      ],
+      "m": "timber",
+      "label": "work table"
+    },
+    {
+      "name": "Stool",
+      "c": [
+        1.5,
+        3,
+        0,
+        0.5,
+        0.2
+      ],
+      "m": "timber"
+    },
+    {
+      "name": "Shelf0",
+      "b": [
+        0,
+        0.35,
+        3.95,
+        4.95,
+        0.4,
+        0.45
+      ],
+      "m": "timber",
+      "label": "shelves"
+    },
+    {
+      "name": "Shelf1",
+      "b": [
+        0,
+        0.35,
+        3.95,
+        4.95,
+        0.9,
+        0.95
+      ],
+      "m": "timber",
+      "plan": false
+    },
+    {
+      "name": "Shelf2",
+      "b": [
+        0,
+        0.35,
+        3.95,
+        4.95,
+        1.4,
+        1.45
+      ],
+      "m": "timber",
+      "plan": false
+    },
+    {
+      "name": "CoatOnHook0",
+      "b": [
+        3.48,
+        3.72,
+        7.75,
+        7.95,
+        1,
+        1.8
+      ],
+      "m": "linen",
+      "label": "coats"
+    },
+    {
+      "name": "CoatOnHook1",
+      "b": [
+        3.78,
+        4.02,
+        7.75,
+        7.95,
+        1,
+        1.8
+      ],
+      "m": "linen"
+    },
+    {
+      "name": "CoatOnHook2",
+      "b": [
+        4.08,
+        4.32,
+        7.75,
+        7.95,
+        1,
+        1.8
+      ],
+      "m": "linen"
+    },
+    {
+      "name": "CoatOnHook3",
+      "b": [
+        4.38,
+        4.62,
+        7.75,
+        7.95,
+        1,
+        1.8
+      ],
+      "m": "linen"
+    },
+    {
+      "name": "ScreenA",
+      "b": [
+        0.25,
+        1.35,
+        1.25,
+        1.3,
+        0,
+        1.6
+      ],
+      "m": "screen",
+      "label": "screen"
+    },
+    {
+      "name": "ScreenB",
+      "b": [
+        1.3,
+        1.35,
+        0.35,
+        1.3,
+        0,
+        1.6
+      ],
+      "m": "screen"
+    },
+    {
+      "name": "FormStand0",
+      "c": [
+        1.6,
+        0.65,
+        0,
+        0.9,
+        0.03
+      ],
+      "m": "timber",
+      "verts": 8,
+      "plan": false
+    },
+    {
+      "name": "FormTorso0",
+      "c": [
+        1.6,
+        0.65,
+        0.9,
+        1.55,
+        0.17
+      ],
+      "m": "form",
+      "label": "dress forms"
+    },
+    {
+      "name": "FormStand1",
+      "c": [
+        1.25,
+        1.75,
+        0,
+        0.9,
+        0.03
+      ],
+      "m": "timber",
+      "verts": 8,
+      "plan": false
+    },
+    {
+      "name": "FormTorso1",
+      "c": [
+        1.25,
+        1.75,
+        0.9,
+        1.55,
+        0.17
+      ],
+      "m": "form"
+    },
+    {
+      "name": "FormStand2",
+      "c": [
+        1.55,
+        1.95,
+        0,
+        0.9,
+        0.03
+      ],
+      "m": "timber",
+      "verts": 8,
+      "plan": false
+    },
+    {
+      "name": "FormTorso2",
+      "c": [
+        1.55,
+        1.95,
+        0.9,
+        1.55,
+        0.17
+      ],
+      "m": "form"
+    },
+    {
+      "name": "FormStand3",
+      "c": [
+        1.75,
+        1.5,
+        0,
+        0.9,
+        0.03
+      ],
+      "m": "timber",
+      "verts": 8,
+      "plan": false
+    },
+    {
+      "name": "FormTorso3",
+      "c": [
+        1.75,
+        1.5,
+        0.9,
+        1.55,
+        0.17
+      ],
+      "m": "form"
+    },
+    {
+      "name": "Dress",
+      "c": [
+        1.6,
+        0.65,
+        0.55,
+        1.5,
+        0.27
+      ],
+      "m": "dress",
+      "verts": 20,
+      "scale": [
+        1,
+        0.85,
+        1
+      ],
+      "label": "the dress"
+    },
+    {
+      "name": "Rug",
+      "b": [
+        3.55,
+        3.85,
+        0.4,
+        2,
+        0,
+        0.01
+      ],
+      "m": "blanket",
+      "plan": false
+    }
+  ],
+  "lights": [
+    {
+      "name": "FireLight",
+      "type": "POINT",
+      "loc": [
+        0.75,
+        5.9,
+        0.6
+      ],
+      "energy": 160,
+      "color": [
+        1,
+        0.5,
+        0.2
+      ],
+      "size": 0.3
+    },
+    {
+      "name": "CandleTable",
+      "type": "POINT",
+      "loc": [
+        0.8,
+        3,
+        1.05
+      ],
+      "energy": 25,
+      "color": [
+        1,
+        0.65,
+        0.3
+      ]
+    },
+    {
+      "name": "CandleWindow",
+      "type": "POINT",
+      "loc": [
+        1.3,
+        1.6,
+        1
+      ],
+      "energy": 60,
+      "color": [
+        1,
+        0.65,
+        0.3
+      ]
+    },
+    {
+      "name": "StreetLantern",
+      "type": "POINT",
+      "loc": [
+        3.9,
+        -0.8,
+        2
+      ],
+      "energy": 120,
+      "color": [
+        1,
+        0.6,
+        0.3
+      ],
+      "size": 0.15
+    },
+    {
+      "name": "Moon",
+      "type": "AREA",
+      "loc": [
+        2.9,
+        -3,
+        3
+      ],
+      "energy": 200,
+      "color": [
+        0.55,
+        0.65,
+        1
+      ],
+      "size": 4,
+      "rot": [
+        -70,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "LayoutKey",
+      "type": "AREA",
+      "loc": [
+        2.4,
+        4.8,
+        2.3
+      ],
+      "energy": 60,
+      "color": [
+        1,
+        0.8,
+        0.6
+      ],
+      "size": 2,
+      "aim": [
+        2.4,
+        3.1,
+        0.5
+      ]
+    }
+  ],
+  "world": [
+    0.01,
+    0.015,
+    0.03
+  ],
+  "landmarks": [
+    {
+      "name": "the front door",
+      "object": "Door"
+    },
+    {
+      "name": "the shuttered window",
+      "object": "WindowGlass"
+    },
+    {
+      "name": "Serge's bed (pillow end)",
+      "object": "SergePillow"
+    },
+    {
+      "name": "Serge's bed",
+      "object": "SergeBedFrame"
+    },
+    {
+      "name": "the fireplace",
+      "object": "Fireplace"
+    },
+    {
+      "name": "the work table",
+      "object": "WorkTable"
+    },
+    {
+      "name": "the dress forms",
+      "object": "FormTorso1"
+    },
+    {
+      "name": "the privacy screen",
+      "object": "ScreenA"
+    },
+    {
+      "name": "Overlock's bed",
+      "object": "OverlockBed"
+    },
+    {
+      "name": "the coats on hooks",
+      "object": "CoatOnHook1"
+    },
+    {
+      "name": "the shelves",
+      "object": "Shelf1"
+    }
+  ],
+  "presets": [
+    {
+      "id": "after_raid",
+      "name": "After the raid (S1E1 1k–1p)",
+      "note": "Door left open, the dress gone, stool moved to the table. Serge in up-dog, feet to the door; Jack crouched at his side, facing him. Canon side: camera on the bed/back side looking at the front wall.",
+      "objects": {
+        "DoorHinge": {
+          "rotZ": 100
+        },
+        "Dress": {
+          "hidden": true
+        },
+        "Stool": {
+          "at": [
+            1.15,
+            2.45
+          ]
+        }
+      },
+      "marks": [
+        {
+          "key": "serge",
+          "name": "Serge",
+          "x": 2.65,
+          "y": 2.75,
+          "pose": "UPDOG",
+          "face": 90,
+          "look": "jack",
+          "color": [
+            0.15,
+            0.35,
+            0.9
+          ]
+        },
+        {
+          "key": "jack",
+          "name": "Jack",
+          "x": 1.9,
+          "y": 3.3,
+          "pose": "CROUCH",
+          "face": {
+            "toward": "serge"
+          },
+          "look": "serge",
+          "color": [
+            0.9,
+            0.75,
+            0.1
+          ]
+        }
+      ],
+      "side": -1
+    }
+  ]
+}

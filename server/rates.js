@@ -855,10 +855,75 @@ export const IMAGE_MODELS = [
     id: "bytedance/seedream/v5/pro",
     label: "Seedream 5 Pro (fal)",
     driver: "fal",
+    family: "seedream-5-pro", familyLabel: "Seedream 5 Pro", via: "fal", maxRefs: 10,
     endpoints: { generate: "bytedance/seedream/v5/pro/text-to-image", edit: "bytedance/seedream/v5/pro/edit" },
     usdPerImage: 0.0675,
     confidence: "exact",
-    note: "fal's pricing API, checked 2026-09-21. Up to 10 reference images per call — the richest omni-reference support of the three still models.",
+    note: "fal's pricing API, checked 2026-09-21. Up to 10 reference images per call — the richest omni-reference support of the three still models. fal's page (2026-10-24) adds $0.0045 per extra reference image.",
+  },
+
+  // ---------- keyframe models through any connected service (Shawn, 2026-10-24) ----------
+  // One FAMILY (+ tier) per model, one row per service that sells it. Like
+  // video, the app only uses CONNECTED services: a pick on a service you don't
+  // have moves to one you do (cheapestImageRoute); a family no connected
+  // service sells is shown greyed out, never sent. Prices read 2026-10-24:
+  // Sume = its public catalog (exact list prices); Atlas = its public models
+  // API (base prices; GPT Image 2 is token-billed there, so that row is an
+  // estimate); fal = its model pages. None confirmed by a bill yet.
+  {
+    id: "sume:gpt-image-2@medium",
+    label: "GPT Image 2 (medium) · Sume",
+    driver: "sume", family: "gpt-image-2", tier: "medium", familyLabel: "GPT Image 2 (medium)", via: "sume", maxRefs: 16,
+    // 2K: Sume's default came back 720x1280 on the first real run (2026-10-24),
+    // too small for a keyframe. Sume's model info lists 1K/2K/4K at the same
+    // price, but says its admission check estimates image tokens from quality
+    // and size, so a 2K frame may bill above the 1K list price: measured on the
+    // first 2K run.
+    sume: { model: "gpt-image-2", fixed: { quality: "medium", resolution: "2K" } },
+    usdPerImage: 0.053,
+    confidence: "list",
+    note: "Sume catalog 2026-10-24: $0.053 per image at medium (low $0.006, high $0.211), listed the same at 1K/2K/4K. Sent at 2K. Failed jobs are refunded.",
+  },
+  {
+    id: "atlas:openai/gpt-image-2@medium",
+    label: "GPT Image 2 (medium) · Atlas",
+    driver: "atlas", family: "gpt-image-2", tier: "medium", familyLabel: "GPT Image 2 (medium)", via: "atlas", maxRefs: 10,
+    atlas: { edit: "openai/gpt-image-2/edit", generate: "openai/gpt-image-2/text-to-image", refField: "images", fixed: { quality: "medium" }, sizeField: "size", size: { portrait: "1024x1536", landscape: "1536x1024" } },
+    usdPerImage: 0.10,
+    confidence: "estimated",
+    note: "Atlas bills GPT Image 2 by tokens ($30 per M output, $8 per M image input, $5 per M prompt). ~$0.10 is an estimate for a medium 1024x1536 frame with ~6 references; the base price shown on Atlas ($0.006) is the low tier.",
+  },
+  {
+    id: "fal:openai/gpt-image-2@medium",
+    label: "GPT Image 2 (medium) · fal",
+    driver: "fal", family: "gpt-image-2", tier: "medium", familyLabel: "GPT Image 2 (medium)", via: "fal", maxRefs: 10,
+    endpoints: { generate: "openai/gpt-image-2", edit: "openai/gpt-image-2/edit" },
+    fixedParams: { quality: "medium" },
+    usdPerImage: 0.08,
+    confidence: "estimated",
+    note: "fal's page 2026-10-24: $0.054 for a medium 1024x1536 edit WITH ONE input image; more inputs cost more, so ~$0.08 with ~6 references is an estimate.",
+  },
+  {
+    id: "atlas:bytedance/seedream-v5.0-pro",
+    label: "Seedream 5 Pro · Atlas",
+    driver: "atlas", family: "seedream-5-pro", familyLabel: "Seedream 5 Pro", via: "atlas", maxRefs: 10,
+    atlas: { edit: "bytedance/seedream-v5.0-pro/edit", generate: "bytedance/seedream-v5.0-pro/text-to-image", refField: "images", sizeField: "size", size: { portrait: "1152*2048", landscape: "2048*1152" } },
+    usdPerImage: 0.036,
+    confidence: "list",
+    note: "Atlas models API 2026-10-24: $0.036 per image (20% off $0.045) up to 2.36 MP; 1152x2048 stays in that tier.",
+  },
+  {
+    id: "atlas:black-forest-labs/flux-3",
+    label: "Flux 3 · Atlas",
+    driver: "atlas", family: "flux-3", familyLabel: "Flux 3", via: "atlas", maxRefs: 10,
+    // 2k (Shawn, 2026-10-24): 1k came back 768x1360, too small for a keyframe.
+    // Atlas lists only the 1k price ($0.02); BFL's own API is $0.048 at 1k and
+    // $0.10 at 2k, so Atlas's 2k is likely ~$0.04 — booked at the $0.10
+    // ceiling until a real charge is read from Atlas.
+    atlas: { edit: "black-forest-labs/flux-3/edit", generate: "black-forest-labs/flux-3/text-to-image", refField: "reference_images", fixed: { resolution: "2k" }, aspectField: "aspect_ratio" },
+    usdPerImage: 0.10,
+    confidence: "estimated",
+    note: "Sent at 2k. Atlas lists $0.02 at 1k only; 2k is a ceiling estimate from BFL's own $0.10 (Atlas's 1k is ~40% of BFL's). Flat whatever the number of references (up to 10). Not sold by Sume; fal not checked.",
   },
 ];
 
@@ -938,6 +1003,41 @@ export function estimateVideoUSD(modelId, seconds) {
   }
   const rate = effectiveVideoRate(m);
   return { usd: rate * seconds, confidence: liveRate(m.id) != null ? "live" : m.confidence, rate };
+}
+
+// ---------- image routing (the same rule as video's cheapestRoute) ----------
+// Rows of one image family + tier, every service. Only connected services are
+// ever used: a pick on a service that isn't connected moves to the cheapest
+// one that is; a connected pick moves only for a real saving. Nothing connected:
+// the pick is kept and the submit says what to connect.
+export function imageRouteSiblings(modelId) {
+  const m = imageModel(modelId);
+  if (!m || !m.family) return m ? [m] : [];
+  return IMAGE_MODELS.filter((x) => x.family === m.family && (x.tier || "") === (m.tier || ""));
+}
+export function cheapestImageRoute(modelId, isReady = () => true) {
+  const m = imageModel(modelId);
+  if (!m) return { modelId, routed: false, options: [] };
+  const options = imageRouteSiblings(modelId).map((x) => ({ id: x.id, via: x.via || x.driver, rate: effectiveImageRate(x), ready: !!isReady(x.driver) }));
+  const mine = options.find((o) => o.id === modelId);
+  const ready = options.filter((o) => o.ready);
+  const cheapest = ready.reduce((a, o) => (!a || o.rate < a.rate ? o : a), null);
+  const best = !cheapest ? mine : mine.ready && cheapest.rate >= mine.rate * (1 - ROUTE_MARGIN) ? mine : cheapest;
+  return { modelId: best.id, routed: best.id !== modelId, from: modelId, options };
+}
+// The keyframe families for a picker: each with its rows and which are usable now.
+export function imageFamilies(isReady = () => true) {
+  const out = new Map();
+  for (const m of IMAGE_MODELS) {
+    if (!m.family) continue;
+    const k = `${m.family}|${m.tier || ""}`;
+    if (!out.has(k)) out.set(k, { key: k, label: m.familyLabel || m.label, rows: [] });
+    out.get(k).rows.push({ id: m.id, via: m.via || m.driver, rate: effectiveImageRate(m), confidence: liveRate(m.id) != null ? "live" : m.confidence, ready: !!isReady(m.driver), maxRefs: m.maxRefs || null });
+  }
+  return [...out.values()].map((f) => {
+    const ready = f.rows.filter((r) => r.ready).sort((a, b) => a.rate - b.rate);
+    return { ...f, pick: (ready[0] || f.rows.slice().sort((a, b) => a.rate - b.rate)[0]).id, usable: ready.length > 0, needs: ready.length ? [] : [...new Set(f.rows.map((r) => r.via))] };
+  });
 }
 
 export function estimateImageUSD(modelId, count = 1) {

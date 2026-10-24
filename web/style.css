@@ -574,3 +574,108 @@ body.rc-lib main{grid-template-rows:56px minmax(0,1fr)}
 .rc-arch-zone{margin:14px 4px 8px;padding:14px;border:1px dashed var(--line,#444);border-radius:6px;text-align:center;font-size:12px;opacity:.65}
 .rc-arch-empty{opacity:.6;cursor:default}
 .drop-arch{outline:2px dashed var(--acc)!important;outline-offset:-2px;opacity:1!important}
+
+/* ---------- Coverage workspace (Coverage Generator, step 1) ---------- */
+.rc-cov{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%}
+.rc-covhead{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px}
+.rc-covback{font-family:var(--mono);font-size:11px;letter-spacing:1px}
+.rc-covttl{display:flex;flex-direction:column;min-width:0;flex:1}
+.rc-covttl .k{color:var(--dim);letter-spacing:1px}.rc-covttl .n{font-family:var(--sans);font-size:15px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc-covbl{display:flex;align-items:center;gap:8px;color:var(--dim);letter-spacing:1px}
+.rc-covbl.warn .w{color:var(--warn)}.rc-covbl.bad{color:var(--bad);letter-spacing:0}.rc-covbl.bad input{width:260px}
+.rc-covmain{display:grid;grid-template-columns:minmax(300px,42%) minmax(0,1fr);min-height:0}
+.rc-covplan{overflow:auto;border-right:1px solid var(--line);padding:14px 16px 40px}
+.rc-covgrid{overflow:auto;padding:14px 16px 60px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:14px;align-content:start}
+.rc-covtools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.rc-covtools button{font-family:var(--mono);font-size:11px;letter-spacing:1px}
+.rc-covjob{flex-basis:100%;display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:11px;color:var(--ink)}
+.rc-covjob.bad{color:var(--bad)}
+.rc-covjob .t{flex:0 0 140px;height:3px;background:var(--line)}.rc-covjob .t i{display:block;height:100%;background:var(--acc);transition:width .3s}
+.rc-covsvg svg{width:100%;height:auto;display:block}
+.rc-covsvg .wall{fill:#3a3530}.rc-covsvg .obj{fill:#222;stroke:#4a4a4a;stroke-width:1}
+.rc-covsvg .lbl{fill:#8a8a8a;font:10px var(--mono);text-anchor:middle;dominant-baseline:middle;pointer-events:none}
+.rc-covsvg .wall-n{fill:var(--dim);font:11px var(--mono);text-anchor:middle}
+.rc-covsvg .door{stroke:#b07a48;stroke-width:4}.rc-covsvg .swing{stroke:#b07a48;stroke-width:1;stroke-dasharray:3 3;fill:none}
+.rc-covsvg .axis{stroke:var(--acc);stroke-width:2;stroke-dasharray:8 6}
+.rc-covsvg .mk{font:600 12px var(--sans)}
+.rc-covsvg .cam{cursor:pointer}.rc-covsvg .cam .fov{stroke:#6a6a6a;stroke-width:1.2;fill:none}
+.rc-covsvg .cam .body{fill:#0a0a0a;stroke:#9a9a9a;stroke-width:1.5}
+.rc-covsvg .cam .cl{fill:#ddd;font:700 11px var(--mono);text-anchor:middle}
+.rc-covsvg .cam.sel .fov{stroke:var(--acc);stroke-width:2}.rc-covsvg .cam.sel .body{stroke:var(--acc);fill:var(--acc-bg)}
+.rc-covnotes{margin-top:10px;font-size:12px;display:grid;gap:4px}
+.rc-covcard{border:1px solid var(--line);background:var(--panel);border-radius:3px;padding:10px;cursor:default}
+.rc-covcard.sel{border-color:var(--acc)}
+.rc-covcard .h{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
+.rc-covcard .h b{font-family:var(--mono);color:var(--acc);font-size:13px}
+.rc-covcard .h .n{flex:1;color:#fff}.rc-covcard .h .m{font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap}
+.rc-covcard .imgs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.rc-covcard .imgs.stale img{opacity:.35}
+.rc-covcard figure{margin:0}.rc-covcard figure img{width:100%;display:block;border:1px solid var(--line);background:#000}
+.rc-covcard figure .none{aspect-ratio:9/16;border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;color:var(--faint);font:10px var(--mono)}
+.rc-covcard figcaption{font:10px var(--mono);color:var(--dim);letter-spacing:1px;margin-top:3px}
+.rc-covcard .meta{margin-top:8px;display:grid;gap:4px}.rc-covcard .meta .line{font-size:12px;line-height:1.45}
+.rc-covcard .act{margin-top:8px;display:flex;gap:8px}.rc-covcard .act button{font-family:var(--mono);font-size:11px}
+.rc-covout{grid-column:1/-1}
+.rc-covstart{max-width:560px;width:100%;margin:40px auto;display:grid;gap:12px;align-content:start;align-self:start}
+.rc-covfield{display:grid;gap:4px}.rc-covfield span{font:10px var(--mono);letter-spacing:1px;color:var(--dim)}
+.rc-covopen{width:100%;margin:8px 0 4px;font-family:var(--mono);font-size:11px;letter-spacing:1px;text-align:left}
+/* step 2: marks */
+.rc-covsvg svg{touch-action:none}
+.rc-covsvg .mkg .mbody{cursor:grab}.rc-covsvg .mkg .fh{cursor:crosshair}
+.rc-covmarks{margin-top:12px;display:grid;gap:6px}
+.rc-covsub{font:10px var(--mono);letter-spacing:1px;color:var(--dim)}
+.rc-covmark{display:grid;grid-template-columns:12px repeat(3,minmax(0,1fr)) 28px;grid-template-areas:"sw nm nm nm x" ". po fa lo .";gap:4px 6px;align-items:center;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.rc-covmark .sw{grid-area:sw}.rc-covmark>input{grid-area:nm}.rc-covmark>select:nth-of-type(1){grid-area:po}.rc-covmark>select:nth-of-type(2){grid-area:fa}.rc-covmark>select:nth-of-type(3){grid-area:lo}.rc-covmark .x{grid-area:x}
+.rc-covmark .sw{width:12px;height:12px;border-radius:50%}
+.rc-covmark input,.rc-covmark select,.rc-covadd input,.rc-covadd select{padding:4px 6px;font-size:12px}
+.rc-covmark .x{padding:2px 0;color:var(--dim)}
+.rc-covadd{display:flex;flex-wrap:wrap;gap:6px}.rc-covadd select{flex:1 1 160px;min-width:0}.rc-covadd input{flex:1 1 100px;width:auto}.rc-covadd button{white-space:nowrap;font-family:var(--mono);font-size:11px}
+/* step 3: cameras by hand, approve, make shots */
+.rc-covsvg .aim{fill:var(--acc-bg);stroke:var(--acc);stroke-width:2;cursor:move}
+.rc-covsvg .aimline{stroke:var(--acc);stroke-width:1;stroke-dasharray:4 4}
+.rc-covsvg .cam .body{cursor:move}
+.rc-covcard .ctl{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px}
+.rc-covcard .ctl select,.rc-covcard .ctl input{padding:4px 6px;font-size:12px}
+.rc-covcard .ctl label{display:grid;gap:2px}.rc-covcard .ctl label span{font:9px var(--mono);letter-spacing:1px;color:var(--dim)}
+.rc-covcard .ctl select{align-self:end}
+.rc-covcard .act{align-items:center;flex-wrap:wrap}
+.rc-covcard .act button.on{border-color:var(--ok);color:var(--ok)}
+.rc-covcard .act button.made{border-color:var(--ok);color:var(--ok)}
+/* step 3b: ask Claude */
+.rc-covprop-banner{font:10px var(--mono);letter-spacing:1px;color:var(--acc);border:1px solid var(--acc);background:var(--acc-bg);padding:5px 8px;margin-bottom:6px}
+.rc-covchat{margin-top:12px;display:grid;gap:6px}
+.rc-covchat .log{display:grid;gap:4px;max-height:220px;overflow:auto}
+.rc-covchat .t{font-size:12px;padding:5px 8px;border-radius:3px;background:var(--panel2)}
+.rc-covchat .t.y{justify-self:end;max-width:85%;border:1px solid var(--line)}
+.rc-covchat .t.c{justify-self:start;max-width:92%;border-left:2px solid var(--acc)}
+.rc-covchat .prop{border:1px solid var(--acc);padding:8px;display:grid;gap:4px}
+.rc-covchat .prop .h{font:10px var(--mono);letter-spacing:1px;color:var(--acc)}
+.rc-covchat .prop ul{margin:0;padding-left:18px;font-size:12px}
+.rc-covchat .acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.rc-covchat .acts button{font-family:var(--mono);font-size:11px}
+.rc-covchat textarea{font-family:var(--sans);font-size:13px}
+.rc-covchat .check{border:1px solid var(--line);padding:8px;display:grid;gap:3px}
+.rc-covchat .check .h{font:10px var(--mono);letter-spacing:1px;color:var(--dim)}
+.rc-covchat .check .c{font-size:12px}.rc-covchat .check .c.ok{color:var(--ok)}.rc-covchat .check .c.wrong{color:var(--bad)}.rc-covchat .check .c.pending{color:var(--dim)}
+/* step 4: keyframe hand-off */
+.rc-covkf-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font:11px var(--mono);color:var(--dim);margin-bottom:8px}
+.rc-covkf{display:grid;gap:8px}
+.rc-covkf-imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:6px}
+.rc-covkf-imgs figure{margin:0}.rc-covkf-imgs img{width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--line);display:block}
+.rc-covkf-imgs figcaption{font:9px var(--mono);color:var(--dim);letter-spacing:1px;margin-top:2px}
+.rc-covkf-chars{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.rc-covkf textarea{font-size:11px}
+/* step 4 part 2: storyboard pages */
+.rc-covpages{grid-column:1/-1;border:1px solid var(--acc);background:var(--panel);padding:12px;display:grid;gap:8px}
+.rc-covpages .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px}
+.rc-covpages .pick .off{opacity:.45}
+.rc-covpages .pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.rc-covpages .pages img{width:100%;border:1px solid var(--line);display:block;background:#fff}
+.rc-covpages textarea{font-size:11px}
+.rc-covtools button.on{border-color:var(--acc);color:#fff}
+.rc-covkf-gen{display:grid;gap:6px;border-top:1px solid var(--line);padding-top:8px}
+.rc-covkf-gen select{max-width:100%}
+.rc-covkf-res{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+.rc-covkf-res figure{margin:0;display:grid;gap:3px}.rc-covkf-res img{width:100%;border:1px solid var(--line)}
+.rc-covkf-res figcaption{font:9px var(--mono);color:var(--dim)}
+.rc-covkf-res button{font:10px var(--mono);padding:3px 6px}.rc-covkf-res button.on{border-color:var(--ok);color:var(--ok)}
