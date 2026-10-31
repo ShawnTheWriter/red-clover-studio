@@ -16,6 +16,9 @@
 
 export const LENS = { master: 28, ots: 35, single: 50, wide: 20 };
 const MARGIN = 0.25; // keep cameras this far inside the walls
+// Where people and cameras may stand: the room, plus any OUTSIDE ground the
+// location has beyond its walls (a room file's `bounds`, written by the builder).
+export const boundsOf = (room) => room.bounds || { x0: 0, x1: room.size.w, y0: 0, y1: room.size.d };
 
 const v = (x, y) => ({ x, y });
 const sub = (a, b) => v(a.x - b.x, a.y - b.y);
@@ -46,6 +49,21 @@ export function headOf(mark, marks, poses) {
   return { x: p.x, y: p.y, z: h[2] };
 }
 
+const isLying = (mark) => /^LIE_/.test((mark && mark.pose) || "");
+
+// The side a coverage started from the shot's own blocking uses until someone
+// flips it: the one where the proposed cameras land closest to where they were
+// meant to be (walls and furniture push them around less). It only switches away
+// from the current side when the cameras there are pushed a lot (over 1 m in
+// total) and at least a fifth less on the other side, so dragging a person a little never
+// swings every camera across the line.
+export function openSide(room, marks, poses, objects, current = 1) {
+  if (!marks || marks.length < 2) return current;
+  const pushed = (s) => { const st = { moved: 0 }; proposeSetups(room, marks, poses, { side: s, objects, stats: st }); return st.moved; };
+  const here = pushed(current), there = pushed(-current);
+  return here > 1 && there < here * 0.8 ? -current : current;
+}
+
 // Is a camera at (x, y, z) inside a piece of the room (a box or cylinder that
 // spans its height)? Room-state overrides move (`at`) or remove (`hidden`) pieces.
 function insideSomething(room, objects, x, y, z) {
@@ -69,13 +87,30 @@ function insideSomething(room, objects, x, y, z) {
 }
 
 function clampIn(room, p) {
-  const { w, d } = room.size;
-  return v(Math.min(w - MARGIN, Math.max(MARGIN, p.x)), Math.min(d - MARGIN, Math.max(MARGIN, p.y)));
+  const b = boundsOf(room);
+  return v(Math.min(b.x1 - MARGIN, Math.max(b.x0 + MARGIN, p.x)), Math.min(b.y1 - MARGIN, Math.max(b.y0 + MARGIN, p.y)));
 }
 
 // Which of the room's named walls a horizontal direction looks at ("the front
 // wall"), with the in-between direction when it isn't square to one.
+const COMPASS8 = [["N", "north"], ["NE", "north-east"], ["E", "east"], ["SE", "south-east"], ["S", "south"], ["SW", "south-west"], ["W", "west"], ["NW", "north-west"]];
+const angDiff = (a, b) => Math.min(Math.abs(a - b) % 360, 360 - (Math.abs(a - b) % 360));
+// Open exteriors (L3): a heading is a compass bearing (0 = north, clockwise), named by the nearest far landmark or lot edge.
+function exteriorFacing(room, dir) {
+  const bearing = (((90 - (Math.atan2(dir.y, dir.x) * 180) / Math.PI) % 360) + 360) % 360;
+  const [code, word] = COMPASS8[Math.round(bearing / 45) % 8];
+  const lm = (room.far || []).map((f) => [f, angDiff(f.bearing, bearing)]).filter(([, dd]) => dd <= 20).sort((a, b) => a[1] - b[1])[0];
+  let to = lm ? lm[0].label : "";
+  if (!to) {
+    const cardinal = [[0, "N"], [90, "E"], [180, "S"], [270, "W"]].find(([deg]) => angDiff(deg, bearing) <= 22.5);
+    const edge = cardinal && (room.walls || {})[cardinal[1]];
+    if (edge && !/^the (north|south|east|west) side$/i.test(edge)) to = edge;
+  }
+  return { compass: code, text: `${word}${to ? `, toward ${to}` : ""}`, bearing: Math.round(bearing) };
+}
+
 export function facingName(room, dir) {
+  if (room.kind === "exterior") return exteriorFacing(room, dir);
   const ang = ((Math.atan2(dir.y, dir.x) * 180) / Math.PI + 360) % 360;
   const compass = [[0, "E"], [90, "N"], [180, "W"], [270, "S"]];
   let best = compass[0], bd = 999;
@@ -94,7 +129,7 @@ export function facingName(room, dir) {
 // The standard set from two marks (or one): master/two-shot, OTS each way,
 // a single each. A third character stays in the scene but doesn't move the
 // line; `axis` picks the two keys that do (default: the first two marks).
-export function proposeSetups(room, marks, poses, { side = 1, axis, objects } = {}) {
+export function proposeSetups(room, marks, poses, { side = 1, axis, objects, stats } = {}) {
   if (!marks || !marks.length) return [];
   const keys = axis && axis.length === 2 ? axis : marks.slice(0, 2).map((m) => m.key);
   const A = marks.find((m) => m.key === keys[0]) || marks[0];
@@ -106,6 +141,7 @@ export function proposeSetups(room, marks, poses, { side = 1, axis, objects } = 
     // toward its subject until it's clear (up to 3 m); the step-3 drag fixes the rest.
     const dx = target.x - p.x, dy = target.y - p.y, dl = Math.hypot(dx, dy) || 1;
     for (let k = 0; k < 60 && insideSomething(room, objects, p.x, p.y, z); k++) p = v(p.x + (dx / dl) * 0.05, p.y + (dy / dl) * 0.05);
+    if (stats) stats.moved += len(sub(p, pos));
     return { id, kind, name, pos: [r3(p.x), r3(p.y), r3(z)], target: [r3(target.x), r3(target.y), r3(target.z)], lens, note, auto: true };
   };
   if (!B) {
@@ -133,17 +169,29 @@ export function proposeSetups(room, marks, poses, { side = 1, axis, objects } = 
   // An OTS aims a quarter of the way from the far face toward the near head,
   // so the foreground shoulder is in the frame (aimed at the far face alone, a
   // low near character, e.g. prone, dropped out of the bottom of a 9:16 frame).
-  const toward = (far, near) => ({ x: far.x + (near.x - far.x) * 0.25, y: far.y + (near.y - far.y) * 0.25, z: far.z + (near.z - far.z) * 0.25 });
+  const toward = (far, near, k = 0.25) => ({ x: far.x + (near.x - far.x) * k, y: far.y + (near.y - far.y) * k, z: far.z + (near.z - far.z) * k });
+  // Over someone lying down there is no shoulder to look past: the camera sits
+  // behind the top of their head, nearly on the line and just above it, on a
+  // 24 mm, aimed three quarters of the way down to that head, so the head fills
+  // the bottom of the frame and the other face the top. A pillow against a wall
+  // pushes the camera in; this framing still holds there (checked on 1b, Serge
+  // in bed in the corner, 2026-10-30).
+  // dir: +1 over A (behind A is -u), -1 over B (behind B is +u).
+  const otsOver = (mk, h, far, dir) => (isLying(mk)
+    ? { p: add(add(v(h.x, h.y), mul(u, -back * dir)), mul(n, 0.1)), z: h.z + 0.2, aim: toward(far, h, 0.75), lens: 24, note: `${mk.name}'s head in the foreground, from behind it` }
+    : { p: add(add(v(h.x, h.y), mul(u, -back * dir)), mul(n, off)), z: h.z + 0.15, aim: toward(far, h), lens: LENS.ots, note: `${mk.name}'s shoulder in the foreground` });
+  const oA = otsOver(A, hA, hB, 1), oB = otsOver(B, hB, hA, -1);
+  // With someone lying down, a level master only sees the edge of the bed:
+  // raise it to standing eye height and look down into the scene.
+  const anyLying = isLying(A) || isLying(B);
   return [
     cam("A_two_shot", "master", `Two-shot (master): ${A.name} and ${B.name}`,
-      add(v(mid.x, mid.y), mul(n, Math.max(2.2, sep * 1.6 + 1.0))), Math.max(0.7, mid.z), mid, LENS.master,
+      add(v(mid.x, mid.y), mul(n, Math.max(2.2, sep * 1.6 + 1.0))), anyLying ? Math.max(1.55, mid.z) : Math.max(0.7, mid.z), mid, LENS.master,
       "both characters, the line square to camera"),
     cam(`B_ots_${A.key}_${B.key}`, "ots", `OTS over ${A.name} onto ${B.name}`,
-      add(add(v(hA.x, hA.y), mul(u, -back)), mul(n, off)), hA.z + 0.15, toward(hB, hA), LENS.ots,
-      `${A.name}'s shoulder in the foreground`),
+      oA.p, oA.z, oA.aim, oA.lens, oA.note),
     cam(`C_ots_${B.key}_${A.key}`, "ots", `OTS over ${B.name} onto ${A.name}`,
-      add(add(v(hB.x, hB.y), mul(u, back)), mul(n, off)), hB.z + 0.15, toward(hA, hB), LENS.ots,
-      `${B.name}'s shoulder in the foreground`),
+      oB.p, oB.z, oB.aim, oB.lens, oB.note),
     cam(`D_single_${A.key}`, "single", `Single on ${A.name}`,
       add(add(v(hB.x, hB.y), mul(u, -sIn)), mul(n, sOut)), hB.z - 0.05, hA, LENS.single,
       `from near ${B.name}'s eyeline`),
@@ -215,8 +263,9 @@ export function cameraLine(room, setup, measured, aspect = [9, 16]) {
 
 // Did anything that shapes a render change since it was made? (marks, the
 // setup's camera, the room state). The UI greys out stale images.
-export function renderSig(setup, marks, objects) {
-  return JSON.stringify({ c: [setup.pos, setup.target, setup.lens], m: (marks || []).map((m) => [m.key, m.x, m.y, m.pose, m.face, m.look]), o: objects || {} });
+export function renderSig(setup, marks, objects, roomHash) {
+  // `h` joins the signature only once the location has been edited since the coverage began (older renders keep their signature).
+  return JSON.stringify({ c: [setup.pos, setup.target, setup.lens], m: (marks || []).map((m) => [m.key, m.x, m.y, m.pose, m.face, m.look]), o: objects || {}, ...(roomHash ? { h: roomHash } : {}) });
 }
 
 // ---------------------------------------------------------------- marks (step 2)
@@ -227,7 +276,7 @@ export const MAX_MARKS = 8;
 // facing that's a number or "toward" another mark, an eyeline that names
 // another mark. Anything else falls back to a safe value rather than failing.
 export function sanitizeMarks(room, marks, poses) {
-  const { w, d } = room.size, m = 0.15;
+  const { w, d } = room.size, m = 0.15, bd = boundsOf(room);
   const list = (Array.isArray(marks) ? marks : []).slice(0, MAX_MARKS);
   const keys = new Set();
   const out = [];
@@ -238,8 +287,8 @@ export function sanitizeMarks(room, marks, poses) {
     const x = Number(mk.x), y = Number(mk.y);
     out.push({
       key, name: String(mk.name || key).slice(0, 40),
-      x: r3(Math.min(w - m, Math.max(m, Number.isFinite(x) ? x : w / 2))),
-      y: r3(Math.min(d - m, Math.max(m, Number.isFinite(y) ? y : d / 2))),
+      x: r3(Math.min(bd.x1 - m, Math.max(bd.x0 + m, Number.isFinite(x) ? x : w / 2))),
+      y: r3(Math.min(bd.y1 - m, Math.max(bd.y0 + m, Number.isFinite(y) ? y : d / 2))),
       pose: poses[mk.pose] ? mk.pose : "STAND",
       face: mk.face, look: mk.look || null,
       color: Array.isArray(mk.color) && mk.color.length === 3 && mk.color.every((c) => c >= 0 && c <= 1) ? mk.color : MARK_COLORS[i % MARK_COLORS.length],
@@ -279,6 +328,15 @@ export function seedMarks(room, chars, blocking) {
 
 // New proposal for the auto setups; setups the user placed by hand (auto:
 // false, step 3) stay where they are.
+// A coverage started from the shot's own blocking follows the open side of the
+// line as people move, until a flip settles it (sideAuto false). Presets keep the
+// side they were designed with.
+export function followOpenSide(room, cov, poses) {
+  if (cov.sideAuto === false || !["__shot", "__empty"].includes(cov.presetId)) return cov.side || 1;
+  cov.side = openSide(room, cov.marks || [], poses, cov.objects, cov.side || 1);
+  return cov.side;
+}
+
 export function repropose(room, cov, poses) {
   const manual = (cov.setups || []).filter((s) => s.auto === false);
   const old = new Map((cov.setups || []).map((s) => [s.id, s]));
@@ -298,11 +356,11 @@ export const LENS_CHOICES = [18, 24, 28, 35, 50, 85, 100];
 // A hand edit of one setup (drag on the plan, lens, heights). Anything edited
 // by hand stops following the proposal (auto: false).
 export function applySetupPatch(room, setup, patch) {
-  const { w, d, h } = room.size;
+  const { h } = room.size, bd = boundsOf(room);
   const cl = (n, lo, hi, dflt) => (Number.isFinite(Number(n)) ? Math.min(hi, Math.max(lo, Number(n))) : dflt);
   const out = { ...setup, pos: [...setup.pos], target: [...setup.target], auto: false };
-  if (Array.isArray(patch.pos)) { out.pos[0] = r3(cl(patch.pos[0], 0.1, w - 0.1, out.pos[0])); out.pos[1] = r3(cl(patch.pos[1], 0.1, d - 0.1, out.pos[1])); if (patch.pos.length > 2) out.pos[2] = r3(cl(patch.pos[2], 0.1, h - 0.1, out.pos[2])); }
-  if (Array.isArray(patch.target)) { out.target[0] = r3(cl(patch.target[0], -2, w + 2, out.target[0])); out.target[1] = r3(cl(patch.target[1], -2, d + 2, out.target[1])); if (patch.target.length > 2) out.target[2] = r3(cl(patch.target[2], 0, h + 1, out.target[2])); }
+  if (Array.isArray(patch.pos)) { out.pos[0] = r3(cl(patch.pos[0], bd.x0 + 0.1, bd.x1 - 0.1, out.pos[0])); out.pos[1] = r3(cl(patch.pos[1], bd.y0 + 0.1, bd.y1 - 0.1, out.pos[1])); if (patch.pos.length > 2) out.pos[2] = r3(cl(patch.pos[2], 0.1, h - 0.1, out.pos[2])); }
+  if (Array.isArray(patch.target)) { out.target[0] = r3(cl(patch.target[0], bd.x0 - 2, bd.x1 + 2, out.target[0])); out.target[1] = r3(cl(patch.target[1], bd.y0 - 2, bd.y1 + 2, out.target[1])); if (patch.target.length > 2) out.target[2] = r3(cl(patch.target[2], 0, h + 1, out.target[2])); }
   if (patch.z !== undefined) out.pos[2] = r3(cl(patch.z, 0.1, h - 0.1, out.pos[2]));
   if (patch.aimZ !== undefined) out.target[2] = r3(cl(patch.aimZ, 0, h + 1, out.target[2]));
   if (patch.lens !== undefined) out.lens = Math.round(cl(patch.lens, 10, 200, out.lens));
@@ -325,7 +383,7 @@ export function customSetup(setups, from) {
 export function approvalState(cov, setup) {
   const rs = (cov.renders || []).filter((r) => r.setups && r.setups[setup.id]);
   const latest = rs.length ? rs[rs.length - 1] : null;
-  const current = !!latest && latest.setups[setup.id].sig === renderSig(setup, cov.marks, cov.objects);
+  const current = !!latest && latest.setups[setup.id].sig === renderSig(setup, cov.marks, cov.objects, cov.roomHash);
   const approved = !!(setup.approved && latest && setup.approved.version === latest.version && current);
   return { latest, current, approved };
 }
@@ -383,7 +441,7 @@ export function applyClaudeCoverage(room, cov, data, poses) {
   // Moved people or a new side: the cameras Claude left alone follow the proposal.
   setups = repropose(room, { ...cov, marks, side, setups }, poses).map((s) => {
     const ex = (cov.setups || []).find((x) => x.id === s.id);
-    return ex && ex.approved && renderSig(ex, cov.marks, cov.objects) !== renderSig(s, marks, cov.objects) ? { ...s, approved: null } : s;
+    return ex && ex.approved && renderSig(ex, cov.marks, cov.objects, cov.roomHash) !== renderSig(s, marks, cov.objects, cov.roomHash) ? { ...s, approved: null } : s;
   });
   return { marks, setups, side, changes: [...diffCoverage(cov, { marks, setups, side }), ...ignored] };
 }
@@ -475,6 +533,20 @@ export function markColorName(color) {
 
 // Hinged doors in this frame, said in camera terms (Shawn, 2026-10-24: the
 // door opened the wrong way — the prompt never said which side it hangs on).
+// A hinged door leaf as the plan draws it: the hinge, the free end when shut and
+// when open (rotZ degrees, counter-clockwise, from the room file or a preset),
+// and the leaf length. The shut leaf runs from the hinge along x or y toward
+// the leaf's own centre, so a door hinged on the east jamb, or on a side wall,
+// swings the way the room file says (the plan used to assume "+x from the hinge").
+export function doorLeaf(hinge, leaf, rotZ = 0) {
+  const [x0, x1, y0, y1] = leaf.b, [hx, hy] = hinge.hinge;
+  const alongX = x1 - x0 >= y1 - y0;
+  const L = alongX ? x1 - x0 : y1 - y0;
+  const base = alongX ? ((x0 + x1) / 2 >= hx ? 0 : Math.PI) : ((y0 + y1) / 2 >= hy ? Math.PI / 2 : -Math.PI / 2);
+  const at = (a) => [hx + L * Math.cos(a), hy + L * Math.sin(a)];
+  return { hinge: [hx, hy], L, shut: at(base), open: at(base + (rotZ * Math.PI) / 180), ccw: rotZ > 0 };
+}
+
 // From the room data: hinge point, closed leaf, open angle (preset override),
 // and the camera that made the render.
 export function doorNotes(room, objects, setup, frame) {
@@ -520,6 +592,16 @@ export function roomDressing(room, objects) {
   return [...seen];
 }
 
+// The open-space description for prompts: size, what lies beyond each edge, the sun, the far landmarks.
+export function exteriorBrief(room) {
+  const side = { N: "north", E: "east", S: "south", W: "west" };
+  const kinds = {}; for (const k of ["N", "E", "S", "W"]) (kinds[(room.horizon || {})[k] || "ground"] = kinds[(room.horizon || {})[k] || "ground"] || []).push(side[k]);
+  const beyond = Object.entries(kinds).map(([m, ds]) => `${m.replace(/_/g, " ")} to the ${ds.join(" and ")}`).join(", ");
+  const sn = room.sun || null, el = sn ? (sn.el < 10 ? "low" : sn.el < 50 ? "mid-height" : "high") : "";
+  const far = (room.far || []).map((f) => `${f.label} to the ${COMPASS8[Math.round(f.bearing / 45) % 8][1]}, about ${f.dist >= 1000 ? `${(f.dist / 1000).toFixed(1).replace(/\.0$/, "")} km` : `${f.dist} m`} away`);
+  return `Open exterior: the walkable area is about ${room.size.w} × ${room.size.d} m${room.elevation ? `, ${room.elevation} m above what lies beyond` : ""}. Beyond it: ${beyond || "open ground"}.${sn ? ` The sun is ${el} in the ${COMPASS8[Math.round(sn.az / 45) % 8][1]}.` : ""}${far.length ? ` Far landmarks: ${far.join("; ")}.` : ""} Keep the horizon, the sun and these bearings exactly as given.`;
+}
+
 // images: [{ role: "room_map" | "layout" | "canon" | "location" | "character", path, name }]
 export function keyframeHandoff({ shot, rec, marks, poses, fmt, style, holds = [], images, room = null, objects = null, setup = null, locationHold = "" }) {
   const n = (role) => images.findIndex((i) => i.role === role) + 1;
@@ -557,7 +639,7 @@ export function keyframeHandoff({ shot, rec, marks, poses, fmt, style, holds = [
   // images are grey stand-ins for layout; the detail comes from the photos).
   if (room) {
     for (const d of doorNotes(room, objects, setup, fr)) lines.push(d);
-    lines.push(`The room is small and low: about ${room.size.w} m wide, ${room.size.d} m deep, ceiling ${room.size.h} m. Keep these proportions — it is not a large hall.`);
+    lines.push(room.kind === "exterior" ? exteriorBrief(room) : `The room is small and low: about ${room.size.w} m wide, ${room.size.d} m deep, ceiling ${room.size.h} m. Keep these proportions — it is not a large hall.`);
     const dress = roomDressing(room, objects);
     const photos = [n("canon") && `image ${n("canon")}`, n("location") && `image ${n("location")}`].filter(Boolean).join(" and ");
     lines.push(`Set dressing: the room holds ${dress.length ? dress.join(", ") : "its furniture"}. The grey Blender images (${[n("room_map"), n("layout")].filter(Boolean).map((k) => `image ${k}`).join(", ")}) are stand-ins for LAYOUT ONLY: where they look bare, dress the room as densely as ${photos || "the references"} show it — keep every prop, piece of furniture, hanging cloth and garment, texture and clutter from ${photos || "them"}.`);
@@ -609,11 +691,12 @@ export function seedancePagesPrompt({ room, marks, poses, shot, style, fmt, item
   const L = [];
   L.push("SCENE CONTEXT");
   L.push(`${style ? `${style}. ` : ""}${shot.label || ""}${shot.action ? ` — ${shot.action}` : ""}`.trim().replace(/[.!?]*$/, "."));
-  L.push(`Location: ${room.name}, about ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m. ${items.length} shot${items.length === 1 ? "" : "s"} joined by ${Math.max(0, items.length - 1)} HARD CUT${items.length === 2 ? "" : "S"}.`);
+  L.push(`Location: ${room.name}, ${room.kind === "exterior" ? `an open exterior, walkable area about ${room.size.w} × ${room.size.d} m` : `about ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m`}. ${items.length} shot${items.length === 1 ? "" : "s"} joined by ${Math.max(0, items.length - 1)} HARD CUT${items.length === 2 ? "" : "S"}.`);
   L.push("", "REFERENCES");
   L.push(`Storyboard pages 1 to ${pageCount}: page 1 is the layout note and plan; then ${items.length} numbered panel${items.length === 1 ? "" : "s"}, in order.`);
   L.push("", "COMPASS (fixed room)");
   for (const k of ["N", "E", "S", "W"]) if (walls[k]) L.push(`${k}: ${walls[k]}.`);
+  if (room.kind === "exterior") L.push(exteriorBrief(room));
   L.push("", "GEOGRAPHY");
   for (const m of marks || []) L.push(`${m.name}: at ${m.x.toFixed(1)} m east, ${m.y.toFixed(1)} m from the front wall, ${((poses[m.pose] || {}).label || m.pose || "").toLowerCase()}${m.look ? `, looking at ${((marks || []).find((o) => o.key === m.look) || {}).name || m.look}` : ""}.`);
   items.forEach((it, i) => {

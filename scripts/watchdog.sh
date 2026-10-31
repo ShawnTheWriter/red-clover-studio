@@ -21,6 +21,13 @@ while true; do
   # syntax error, a missing dependency). Give up rather than spin forever
   # silently, and say so where Shawn will actually see it.
   if [ "$dur" -lt 3 ]; then
+    # Another copy already answering on the port (two launches racing, e.g. a
+    # restart that stopped the server but not its watchdog): that one serves,
+    # this one bows out quietly instead of crying "failing to start".
+    if curl -s -o /dev/null -m 2 "http://localhost:8099/api/tree"; then
+      echo "$(date): another copy is already serving on 8099 -- this watchdog exits" >>"$LOG_FILE"
+      exit 0
+    fi
     fails=$((fails + 1))
     if [ "$fails" -ge 5 ]; then
       echo "$(date): failing within seconds of every start -- giving up" >>"$LOG_FILE"

@@ -117,6 +117,14 @@ ChatGPT, or generate here with GPT Image 2, Flux 3 or Seedream 5 Pro through whi
 Sume or fal you have connected. Or make **storyboard pages** for Seedance. The sample series comes
 with one room to try it on. Needs [Blender](https://www.blender.org) 4.2 or newer.
 
+**Build your own locations.** Press **+ New location** on the coverage start screen. Give Claude a
+floor plan and reference photos (or paste an answer from your own chat, free), then correct the
+result on the plan: drag walls, doors and furniture, set the real size, add lights. Outdoor spaces
+work too: pick a street, harbour quay, ship deck or rooftop and set compass edges, far landmarks
+(a lighthouse at 40°, 1.2 km out), a horizon and the sun. Camera lines then say "facing north,
+toward the harbour mouth" instead of "the back wall". **Build & continue** saves the location and
+opens its camera set-ups.
+
 ### 5. Takes, priced before you click
 
 ![Model picker](docs/tour/05-model-picker.jpg)

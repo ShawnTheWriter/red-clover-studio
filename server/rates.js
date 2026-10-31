@@ -977,6 +977,11 @@ for (const sm of SUME_MODELS) for (const mode of sm.modes) for (const [res, usd]
     note: `${falRow.label.replace(/ \(.*$/, "")} through Sume at the provider's price (0% markup), per output second. ${mode === "refs" ? "Reference images and clips add nothing to the price. " : ""}Not yet run against a Sume key.`,
     durations: range(sm.dur[0], sm.dur[1]), minDuration: sm.dur[0],
   };
+  // The image slots are what decide whether a take sends the end frame (jobs.js
+  // counts them); stripping them with fal's request fields made every Sume row
+  // start-frame-only, so the end frame was silently dropped (Shawn, 2026-10-27).
+  // Sume's names for the slots: image_url / end_image_url.
+  if (mode === "frames" && falRow.imageParams?.length >= 2) row.imageParams = ["image_url", "end_image_url"];
   if (sm.seedance) row.audioSwitch = true;
   if (row.refVideo) row.refVideo = { ...row.refVideo, param: "reference_video_urls", usdPerSec: 0, confidence: "estimated" };
   // Start + end frames AND references in one request is how the H3 Max row works on fal;

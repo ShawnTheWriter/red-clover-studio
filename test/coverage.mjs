@@ -8,7 +8,7 @@ import path from "node:path";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "rcs-cov-"));
 process.env.RCS_PROJECT_ROOT = root;
 process.env.RCS_SETTINGS_FILE = path.join(root, "settings.json");
-const { proposeSetups, sideOf, facingName, fovDeg, nextVersion, cameraLine, anchored, renderSig, headOf, frameThirds, sanitizeMarks, seedMarks, repropose, applySetupPatch, customSetup, approvalState, shotFieldsForSetup } = await import("../shared/coverage.js");
+const { openSide, followOpenSide, proposeSetups, sideOf, facingName, fovDeg, nextVersion, cameraLine, anchored, renderSig, headOf, frameThirds, sanitizeMarks, seedMarks, repropose, applySetupPatch, customSetup, approvalState, shotFieldsForSetup } = await import("../shared/coverage.js");
 const coverage = await import("../server/coverage.js");
 
 let pass = 0, fail = 0;
@@ -253,6 +253,45 @@ check("pages: the next run is a new version", (await coverage.pagesStart("S/Ep",
 
 let threw4 = null; try { await coverage.handoff("S/Ep", "SRC"); } catch (e) { threw4 = e; }
 check("a shot not made from coverage has no hand-off", threw4 && threw4.status === 400);
+
+// Lying poses (Shawn, 2026-10-30: Serge in bed in 1b): head points the facing way,
+// on the pillow in bed, near the floor otherwise; every pose has the same joints.
+{
+  const lie = (pose) => headOf({ key: "s", x: 4.42, y: 1.2, pose, face: 270 }, [], poses);
+  const bed = lie("LIE_BACK_BED"), floor = lie("LIE_BACK"), side = lie("LIE_SIDE_BED");
+  check("lying in bed: head at pillow height (0.7–0.8 m), 0.7 m toward the facing", bed.z > 0.7 && bed.z < 0.8 && Math.abs(bed.y - 0.5) < 0.01 && Math.abs(bed.x - 4.42) < 0.01, JSON.stringify(bed));
+  check("lying on the floor: head under 0.25 m", floor.z < 0.25 && side.z > 0.7, JSON.stringify([floor, side]));
+  const names = Object.keys(poses.STAND.joints).sort().join();
+  check("every pose has the same joints as Standing (the renderer draws them all)", Object.entries(poses).filter(([k]) => k !== "_about").every(([, p]) => Object.keys(p.joints).sort().join() === names));
+}
+
+// Cameras around someone in bed (2026-10-30): Serge's pillow is in the corner of
+// Overlock's house, Overlock stands beside the bed. The open side is chosen, the
+// OTS over Serge frames his head from behind it, the master looks down into the bed.
+{
+  const oh = JSON.parse(fs.readFileSync(new URL("../sample/Fashion Heist (sample)/_RedClover/rooms/overlock_house.room.json", import.meta.url)));
+  const bm = sanitizeMarks(oh, [
+    { key: "serge", name: "Serge", x: 4.42, y: 1.2, pose: "LIE_BACK_BED", face: 270, look: "overlock" },
+    { key: "overlock", name: "Overlock", x: 3.45, y: 0.9, pose: "STAND", face: { toward: "serge" }, look: "serge" },
+  ], poses);
+  const pushed = (s) => { const st = { moved: 0 }; proposeSetups(oh, bm, poses, { side: s, stats: st }); return st.moved; };
+  const open = openSide(oh, bm, poses, {}, 1);
+  check("bed in the corner: the side whose cameras walls push least is chosen", open === -1 && pushed(-1) < pushed(1), JSON.stringify([pushed(1), pushed(-1)]));
+  const set = proposeSetups(oh, bm, poses, { side: open });
+  const B = set.find((x) => x.id.startsWith("B_ots_serge")), A = set.find((x) => x.id === "A_two_shot");
+  const hS = headOf(bm[0], bm, poses);
+  check("OTS over a lying person: 24 mm, just above and behind the head, aimed low", B.lens === 24 && B.pos[2] > hS.z && B.pos[2] < hS.z + 0.3 && B.target[2] < 1.0 && /head in the foreground/.test(B.note), JSON.stringify(B));
+  check("with someone lying down the master rises to eye height", A.pos[2] >= 1.55, JSON.stringify(A.pos));
+  const cv = { presetId: "__shot", side: 1, sideAuto: true, marks: bm };
+  followOpenSide(oh, cv, poses);
+  const flipped = { presetId: "__shot", side: 1, sideAuto: false, marks: bm };
+  followOpenSide(oh, flipped, poses);
+  const preset = { presetId: "after_raid", side: 1, marks: bm };
+  followOpenSide(oh, preset, poses);
+  check("a coverage from the shot's blocking follows the open side; a flip or a preset keeps its side", cv.side === -1 && flipped.side === 1 && preset.side === 1);
+  // Upright people in open floor: the side never changes on its own.
+  check("people standing in the open: the current side stays", openSide(oh, sanitizeMarks(oh, [{ key: "a", name: "A", x: 2, y: 4, face: 0 }, { key: "b", name: "B", x: 3.2, y: 4, face: 180 }], poses), poses, {}, 1) === 1);
+}
 
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`\n${fail === 0 ? "✓" : "✗"} coverage: ${pass} passed, ${fail} failed`);

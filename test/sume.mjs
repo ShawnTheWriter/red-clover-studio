@@ -72,6 +72,12 @@ check("Sume rows exist and run on the sume driver", R.videoModel(SD25)?.driver =
 check("prices are the Sume list: 2.5 720p $0.2312, H3 768p $0.06, 2.0 Mini 480p $0.04", R.videoModel(SD25).usdPerVideoSecond === 0.2312 && R.videoModel(H3).usdPerVideoSecond === 0.06 && R.videoModel("sume:seedance-2-mini/image-to-video@480p").usdPerVideoSecond === 0.04);
 check("every Sume row shares coordinates with a fal row (same model, same resolution)", R.VIDEO_MODELS.filter((m) => m.driver === "sume").every((m) => R.VIDEO_MODELS.some((f) => (f.via || "fal") === "fal" && f.family === m.family && f.mode === m.mode && (f.tier || null) === (m.tier || null) && f.res === m.res)));
 check("the H3 Max reference row (frames + refs in one request, untried on Sume) is opt-in", R.videoModel(H3MR).optIn === true);
+// The end frame only reaches the driver when the row has two image slots (jobs.js
+// counts them); Sume rows once lost them and dropped every end frame (2026-10-27).
+check("Sume start+end rows take two frames, like their fal twin (else the end frame is dropped)", R.VIDEO_MODELS.filter((m) => m.driver === "sume" && m.mode === "frames").every((m) => {
+  const twin = R.VIDEO_MODELS.find((f) => (f.via || "fal") === "fal" && f.family === m.family && f.mode === m.mode && (f.tier || null) === (m.tier || null) && f.res === m.res);
+  return (m.imageParams?.length || 1) === (twin.imageParams?.length || 1);
+}) && R.videoModel(SD25).imageParams.length === 2 && R.videoModel(H3).imageParams.length === 2);
 check("a rehearsal on a Sume row stays a mock; otherwise sume", jobs.driverForModel(SD25, "mock") === "mock" && jobs.driverForModel(SD25, "fal") === "sume");
 
 console.log("\ndriver");

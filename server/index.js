@@ -39,7 +39,9 @@ import * as roomtone from "./roomtone.js";
 import * as soundcut from "./soundcut.js";
 import * as sfx from "./sfx.js";
 import * as coverage from "./coverage.js";
-import { sanitizeMarks, repropose, applySetupPatch, customSetup, approvalState, shotFieldsForSetup, applyClaudeCoverage, staleSetups } from "../shared/coverage.js";
+import * as rooms from "./rooms.js";
+import { MATERIAL_KEYS } from "../shared/rooms.js";
+import { sanitizeMarks, repropose, applySetupPatch, customSetup, approvalState, shotFieldsForSetup, applyClaudeCoverage, staleSetups, followOpenSide } from "../shared/coverage.js";
 import { SUGGESTED_ROOT, SETTINGS_FILE, writeSettings } from "./settings.js";
 import { SIZES, LENSES, ANGLES, MOVES, DELIVERY, TREATMENTS } from "../shared/grammar.js";
 
@@ -812,7 +814,7 @@ r.post("/api/episode/coverage/propose", async ({ body }) => {
   const room = await coverage.getRoom(body.dir, s0.coverage.roomId);
   return edit(body.dir, (ep) => {
     const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
-    if (body.side === 1 || body.side === -1) cov.side = body.side;
+    if (body.side === 1 || body.side === -1) { cov.side = body.side; cov.sideAuto = false; }
     cov.setups = repropose(room, cov, coverage.POSES);
     return cov;
   });
@@ -827,6 +829,7 @@ r.post("/api/episode/coverage/marks", async ({ body }) => {
   return edit(body.dir, (ep) => {
     const cov = ep.shots.find((s) => s.id === body.shotId).coverage;
     cov.marks = sanitizeMarks(room, body.marks, coverage.POSES);
+    followOpenSide(room, cov, coverage.POSES);
     cov.setups = repropose(room, cov, coverage.POSES);
     return cov;
   });
@@ -1001,6 +1004,35 @@ r.post("/api/episode/coverage/keyframe", async ({ body }) => {
 });
 r.post("/api/episode/coverage/render", async ({ body }) =>
   coverage.startRender(body.dir, body.shotId, { only: Array.isArray(body.only) && body.only.length ? body.only : null, final: !!body.final }));
+
+// ---------- Location builder (step L1): draft a room from a floor plan + photos ----------
+// A builder session lives on the episode (ep.claude.rooms) until closed;
+// nothing reaches a room file until SAVE (which keeps the previous file).
+r.post("/api/episode/rooms/open", async ({ body }) => rooms.open(body.dir, { roomId: body.roomId || null, assetId: body.assetId || null }));
+r.post("/api/episode/rooms/close", async ({ body }) => rooms.close(body.dir, body.key));
+r.post("/api/episode/rooms/sources", async ({ body }) => rooms.setSources(body.dir, body.key, body));
+r.post("/api/episode/rooms/plan", async ({ query, body }) => rooms.uploadPlan(query.get("dir"), query.get("key"), query.get("filename"), body && body.raw));
+r.post("/api/episode/rooms/edit", async ({ body }) => rooms.edit(body.dir, body.key, body.draft));
+r.post("/api/episode/rooms/undo", async ({ body }) => rooms.undo(body.dir, body.key));
+r.post("/api/episode/rooms/proposal", async ({ body }) => rooms.decide(body.dir, body.key, body.action === "accept" ? "accept" : "discard"));
+r.post("/api/episode/rooms/save", async ({ body }) => rooms.save(body.dir, body.key));
+r.post("/api/episode/rooms/check", async ({ body }) => rooms.startCheck(body.dir, body.key, { which: body.which === "proposal" ? "proposal" : "draft" }));
+// Paid: Claude drafts or revises the room (ledger); the answer is a proposal.
+r.post("/api/episode/claude/room", async ({ body }) => {
+  const session = await rooms.getSession(body.dir, body.key);
+  const message = String(body.message || "").trim();
+  const r = await llm.draftRoom(body.dir, { session, message, materials: MATERIAL_KEYS, llm: body.llm });
+  const proposal = await rooms.propose(body.dir, body.key, r.data, { usd: r.usd, model: r.model, message: message || "Draft the location." });
+  return { proposal, ledger: jobs.ledgerState(await store.loadEpisode(body.dir)) };
+});
+// Free route: the same brief to copy into your own chat, and its answer pasted back.
+r.post("/api/episode/rooms/prompt", async ({ body }) => {
+  const session = await rooms.getSession(body.dir, body.key);
+  const { images, brief } = await llm.roomBrief(body.dir, session, String(body.message || "").trim());
+  const text = `${llm.ROOM_SYSTEM}\n\nAnswer with ONE JSON object, nothing else, with exactly these fields:\n${JSON.stringify(llm.ROOM_SCHEMA(MATERIAL_KEYS))}\n\nATTACHED IMAGES, in order:\n${brief.images.join("\n") || "(none)"}\n\nBRIEF:\n${JSON.stringify(brief, null, 2)}`;
+  return { text, images: images.map((i) => i.path) };
+});
+r.post("/api/episode/rooms/paste", async ({ body }) => rooms.propose(body.dir, body.key, rooms.parsePasted(body.text), { pasted: true, message: String(body.message || "").trim() || null }));
 
 r.post("/api/episode/refvideo/upload", async ({ query, body }) => {
   if (!body || !body.raw || !body.raw.length) throw Object.assign(new Error("no file data in upload"), { status: 400 });

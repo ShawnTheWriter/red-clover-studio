@@ -24,7 +24,8 @@ import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as store from "./store.js";
 import { readSettings, writeSettings } from "./settings.js";
-import { proposeSetups, cameraLine, anchored, renderSig, nextVersion, seedMarks, sanitizeMarks, keyframeHandoff } from "../shared/coverage.js";
+import { sanitizeDraft, compileRoom } from "../shared/rooms.js";
+import { proposeSetups, cameraLine, anchored, renderSig, nextVersion, seedMarks, sanitizeMarks, keyframeHandoff, openSide } from "../shared/coverage.js";
 import { usableHold } from "../shared/prompts.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +88,7 @@ export async function setBlenderPath(p) {
 }
 
 // ---------------------------------------------------------------- rooms
-async function roomDirs(epDir) {
+export async function roomDirs(epDir) {
   const dirs = [];
   const sd = await store.seriesDirOf(epDir);
   if (sd) dirs.push(path.join(sd, "_RedClover", "rooms"));
@@ -104,7 +105,10 @@ export async function listRooms(epDir) {
       try {
         const room = JSON.parse(await fs.readFile(store.safeResolve(rel, n), "utf8"));
         if (room.format !== "rcs-room/1" || !room.id) continue;
-        if (!out.some((r) => r.id === room.id)) out.push({ ...room, file: path.join(rel, n) });
+        // A room saved before locations had OUTSIDE ground: compiled again with it (3 m beyond each door wall),
+        // so coverage can place people outside at once. The file itself changes only when the location is saved.
+        const upgraded = room.draft && room.draft.outside === undefined ? { ...compileRoom(sanitizeDraft(room.draft).draft, { id: room.id, prev: room }), upgraded: true } : room;
+        if (!out.some((r) => r.id === room.id)) out.push({ ...upgraded, file: path.join(rel, n) });
       } catch { /* a broken file is skipped, not fatal */ }
     }
   }
@@ -124,7 +128,8 @@ export async function getRoom(epDir, roomId) {
 export function startFromRoom(room, presetId, seed = null) {
   if (presetId === "__shot" || presetId === "__empty") {
     const marks = presetId === "__shot" && seed ? sanitizeMarks(room, seedMarks(room, seed.chars || [], seed.blocking), POSES) : [];
-    return { roomId: room.id, presetId, side: 1, marks, objects: {}, setups: proposeSetups(room, marks, POSES, { side: 1 }) };
+    const side = openSide(room, marks, POSES, {}, 1);
+    return { roomId: room.id, presetId, side, sideAuto: true, marks, objects: {}, setups: proposeSetups(room, marks, POSES, { side }) };
   }
   const pr = (room.presets || []).find((p) => p.id === presetId) || (room.presets || [])[0] || null;
   const marks = pr ? sanitizeMarks(room, JSON.parse(JSON.stringify(pr.marks || [])), POSES) : [];
@@ -139,7 +144,7 @@ let BUSY = null;
 export function jobStatus(id) {
   const j = JOBS.get(id);
   if (!j) throw Object.assign(new Error("no such coverage job (the server may have restarted)"), { status: 404 });
-  return { id: j.id, state: j.state, done: j.done, total: j.total, log: j.log.slice(-6), error: j.error, version: j.version, shotId: j.shotId };
+  return { id: j.id, state: j.state, done: j.done, total: j.total, log: j.log.slice(-6), error: j.error, version: j.version, shotId: j.shotId, kind: j.kind };
 }
 
 export async function startRender(epDir, shotId, { only = null, final = false } = {}) {
@@ -162,13 +167,22 @@ export async function startRender(epDir, shotId, { only = null, final = false } 
   await fs.mkdir(outAbs, { recursive: true });
   const [aw, ah] = String(ep.fmt || "9:16").split(":").map(Number);
   const job = {
-    out: outAbs, room, poses: POSES, marks: cov.marks || [], objects: cov.objects || {}, setups,
+    out: outAbs, room, poses: POSES, marks: cov.marks || [], objects: cov.objects || {}, setups, roomHash: cov.roomHash || null,
     res: final ? 1080 : 540, aspect: [aw || 9, ah || 16], kinds: ["layout", "empty", "wide"],
   };
   await fs.writeFile(path.join(outAbs, "job.json"), JSON.stringify(job, null, 1));
 
+  return spawnJob(bl, outAbs, { version, shotId, total: setups.length * 3, outRel },
+    async (result) => { await recordRender(epDir, shotId, { version, outRel, room, job, result, final }); });
+}
+
+// One Blender run of coverage.py on a job file already written to outAbs.
+// `onDone(result)` gets coverage.json; the job's state follows it. Also used
+// by the location builder's room check (server/rooms.js).
+export function spawnJob(bl, outAbs, { version, shotId = null, total, outRel, kind = "coverage" }, onDone) {
+  if (BUSY) throw Object.assign(new Error("Blender is already rendering. Wait for it to finish."), { status: 409 });
   const id = `cov_${Date.now().toString(36)}`;
-  const j = { id, state: "running", done: 0, total: setups.length * 3, log: [], error: null, version, shotId, outRel };
+  const j = { id, state: "running", done: 0, total, log: [], error: null, version, shotId, outRel, kind };
   JOBS.set(id, j); BUSY = id;
   const child = spawn(bl.path, ["--background", "--factory-startup", "--python", SCRIPT, "--", "--job", path.join(outAbs, "job.json")]);
   let tail = "";
@@ -185,7 +199,7 @@ export async function startRender(epDir, shotId, { only = null, final = false } 
     try {
       if (code !== 0) throw new Error(`Blender exited with code ${code}: ${tail.split("\n").filter((l) => /Error|Traceback|line \d+/.test(l)).slice(-4).join(" | ") || tail.slice(-400)}`);
       const result = JSON.parse(await fs.readFile(path.join(outAbs, "coverage.json"), "utf8"));
-      await recordRender(epDir, shotId, { version, outRel, room, job, result, final });
+      await onDone(result);
       j.state = "done";
     } catch (e) {
       j.state = "error"; j.error = e.message;
@@ -207,7 +221,7 @@ async function recordRender(epDir, shotId, { version, outRel, room, job, result,
       line: cameraLine(room, s, r.frame, job.aspect).text,
       wideLine: r.wide ? cameraLine(room, { ...s, pos: r.wide.pos, target: r.wide.target, lens: r.wide.lens }, r.wide.frame, job.aspect).text : null,
       anchored: anchored(r.frame), wideAnchored: r.wide ? anchored(r.wide.frame) : null,
-      sig: renderSig(s, job.marks, job.objects),
+      sig: renderSig(s, job.marks, job.objects, job.roomHash),
     };
   }
   const rec = { version, dir: outRel, at: new Date().toISOString(), res: result.resolution, final: !!final, blender: result.blender, setups };

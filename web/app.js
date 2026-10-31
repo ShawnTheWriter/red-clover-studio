@@ -10,7 +10,8 @@ import { dialogueLines, speakers, lineStatus } from "/shared/dialogue.js";
 import { videoModelFor, nearestSellable } from "/shared/schema.js";
 import { defaultRoomTonePrompt, defaultSfxPrompt } from "/shared/sound.js";
 import { trimSpans, spansDuration, isWholeTake } from "/shared/trim.js";
-import { headOf, faceDeg, fovDeg, renderSig, repropose, MARK_COLORS, LENS_CHOICES, approvalState, checkExpectations, PAGE, pagePanels, panelText, seedancePagesPrompt, markColorName } from "/shared/coverage.js";
+import { outsideBounds, compileRoom, scaleFlags, openingGeometry, doorParts, wallLength, MATERIAL_KEYS, FURNITURE, EXTERIOR_FURNITURE, EXTERIOR_TEMPLATES, pieceFromCatalog, rescaleDraft, halfExtents, bearingVec } from "/shared/rooms.js";
+import { boundsOf, doorLeaf, headOf, faceDeg, fovDeg, renderSig, repropose, MARK_COLORS, LENS_CHOICES, approvalState, checkExpectations, PAGE, pagePanels, panelText, seedancePagesPrompt, markColorName } from "/shared/coverage.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
@@ -496,6 +497,7 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
   e.preventDefault();
+  if (ROOM_BUILDER) { rbUndo(); return; } // the builder's draft has its own undo
   doUndo();
 });
 
@@ -5539,7 +5541,7 @@ function renderEpisode() {
   document.body.classList.remove("rc-lib");
   document.body.classList.add("episode-view", "rc");
   if (SHELL_EP_DIR !== EP.dir) {
-    SHELL_EP_DIR = EP.dir; CUR_SCENE = null; SEL_SHOT = null; COVERAGE_SHOT = null; SHELL_VERSIONS = null; VAULT_AUDIT = null;
+    SHELL_EP_DIR = EP.dir; CUR_SCENE = null; SEL_SHOT = null; COVERAGE_SHOT = null; ROOM_BUILDER = null; SHELL_VERSIONS = null; VAULT_AUDIT = null;
     // A project with no script or shots yet opens on the guided setup.
     if (!(EP.scenes || []).length && !(EP.shots || []).length) { STAGE = "pre"; VAULT_VIEW = "script"; }
     // A remaster just made from a Resolve cut opens on Setup's "From the cut".
@@ -5560,7 +5562,8 @@ function renderEpisode() {
   const body = el("div", "rc-body");
   const covShot = COVERAGE_SHOT && STAGE === "prod" ? (EP.shots || []).find((s) => s.id === COVERAGE_SHOT) : null;
   if (COVERAGE_SHOT && !covShot) COVERAGE_SHOT = null;
-  if (covShot) body.append(coverageWorkspace(covShot));
+  if (ROOM_BUILDER) body.append(roomBuilder());
+  else if (covShot) body.append(coverageWorkspace(covShot));
   else if (STAGE === "prod") body.append(boardStage(groups, g));
   else if (STAGE === "pre") body.append(vaultStage());
   else body.append(postStage(groups));
@@ -5574,7 +5577,7 @@ function renderEpisode() {
   refreshShellVersions();
 }
 
-function goStage(s) { STAGE = s; COVERAGE_SHOT = null; saveShell(); renderEpisode(); const p = document.querySelector("[data-keep-scroll]"); if (p) p.scrollTop = 0; }
+function goStage(s) { STAGE = s; COVERAGE_SHOT = null; ROOM_BUILDER = null; saveShell(); renderEpisode(); const p = document.querySelector("[data-keep-scroll]"); if (p) p.scrollTop = 0; }
 function goScene(num) {
   CUR_SCENE = num;
   const g = sceneGroups().find((x) => x.num === num);
@@ -6067,6 +6070,7 @@ document.addEventListener("keydown", (e) => {
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (e.key === "Escape" && (SETTINGS_OPEN || BATCH_OPEN || RATES_OPEN)) { SETTINGS_OPEN = BATCH_OPEN = RATES_OPEN = false; renderEpisode(); return; }
   // The Coverage workspace: Escape goes back to the board; the board's keys are off.
+  if (ROOM_BUILDER) { if (e.key === "Escape") { e.preventDefault(); closeRoomBuilder(); } return; }
   if (COVERAGE_SHOT) { if (e.key === "Escape") { e.preventDefault(); closeCoverage(); } return; }
   // Next Escape: the page's own CLOSE ALL (shot inspector, vault card, Post page).
   if (e.key === "Escape") { const ca = document.querySelector(".rc-closeall"); if (ca) { e.preventDefault(); ca.click(); } return; }
@@ -6479,6 +6483,16 @@ function vaultInspector(group) {
   const holdName = type === "character" ? "IDENTITY HOLD" : "CONTINUITY HOLD";
   const holdMeta = hold ? el("span", null, "SET") : el("span", type === "character" ? "warn" : null, type === "character" ? "MISSING" : type === "location" ? "RECOMMENDED" : "OPTIONAL");
   sec("hold", holdName, holdMeta, (b) => holdEditor(b, group, key));
+  const openDraft = type === "location" && Object.values((EP.claude || {}).rooms || {}).find((x) => group.some((g) => g.id === x.assetId) && (!x.savedSig || JSON.stringify(x.draft) !== x.savedSig));
+  if (type === "location") sec("layout3d", "3D LAYOUT", openDraft ? el("span", "warn", "DRAFT OPEN") : first.roomId ? el("span", null, "BUILT") : null, (b) => {
+    b.append(el("div", "rc-muted", first.roomId
+      ? `This location has a 3D layout (room "${first.roomId}") that the Coverage Generator uses for cameras.`
+      : "Build a 3D layout of this location from its floor plan and these photos, for the Coverage Generator's cameras."));
+    if (openDraft) b.append(el("div", "mini warn", "A draft is open in the builder with changes that aren't saved yet."));
+    const go = el("button", "primary", openDraft ? "CONTINUE THE DRAFT →" : first.roomId ? "EDIT 3D LAYOUT →" : "BUILD 3D LAYOUT →");
+    go.onclick = () => openRoomBuilder(first.roomId ? { roomId: first.roomId, assetId: first.id } : { assetId: first.id }, { vault: true });
+    b.append(go);
+  });
   sec("generate", "GENERATE", VAULT_RESULTS.get(key) && VAULT_RESULTS.get(key).length ? `${VAULT_RESULTS.get(key).length} TO FILE` : null, (b) => assetGenerator(b, group, key));
   sec("used", "USED IN SHOTS", String(used.length), (b) => {
     if (!used.length) { b.append(el("div", "rc-muted", "No shot references this card yet.")); return; }
@@ -7703,7 +7717,8 @@ function coverageWorkspace(shot) {
   if (!prop) left.append(coverageMarksPanel(shot, cov, COV_ROOMS.poses));
   const pr = (room.presets || []).find((p) => p.id === cov.presetId);
   const notes = el("div", "rc-covnotes");
-  notes.append(el("div", null, `${room.name} · ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m`));
+  notes.append(el("div", null, room.kind === "exterior" ? `${room.name} · open exterior, lot ${room.size.w} × ${room.size.d} m · north is up` : `${room.name} · ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m`));
+  if (room.upgraded) notes.append(el("div", "mini warn", "Outside ground (3 m beyond the door wall) was added to this location for coverage. EDIT LOCATION → SAVE keeps it; set it to 0 to seal the room."));
   if (pr && pr.note) notes.append(el("div", "rc-muted", pr.note));
   notes.append(el("div", "rc-muted", `Cameras stay on one side of the red line (side ${cov.side > 0 ? "A" : "B"}). Dragging cameras comes in the next build step.`));
   left.append(notes);
@@ -7746,11 +7761,19 @@ function coverageStart(shot, problem) {
   box.append(el("p", "rc-muted", "Pick the room and a starting blocking. The app proposes the standard set from the marks and the 180° line: two-shot, an over-the-shoulder each way, a single on each. Blender renders a figure layout, an empty plate and a wide room map per setup, in seconds, at no cost."));
   if (problem) box.append(el("p", "mini warn", problem));
   const rooms = COV_ROOMS.rooms;
+  // Step L1: a new location from a floor plan + photos (the shot's location card, if it has one).
+  const locCard = (shot.refs || []).map((id) => (EP.assets || []).find((a) => a.id === id)).find((a) => a && a.type === "location");
+  const forCard = locCard && !locCard.roomId; // a card that already has a room is edited, not built again
+  const build = el("button", rooms.length ? null : "primary", forCard ? `+ NEW LOCATION · ${locCard.name.toUpperCase()} FROM ITS FLOOR PLAN` : "+ NEW LOCATION FROM A FLOOR PLAN");
+  build.title = "Claude drafts the room from a floor plan and reference photos; you correct it on the plan, check it in Blender and save it";
+  build.onclick = () => openRoomBuilder(forCard ? { assetId: locCard.id } : {}, { shotId: shot.id });
   if (!rooms.length) {
-    box.append(el("p", "mini warn", "No rooms yet. A room is a file in <Series>/_RedClover/rooms/ (name.room.json). Building a room from a floor plan is a later step; for now a room is added by hand."));
+    box.append(el("p", "mini warn", "No locations built yet for this series."), build);
     return box;
   }
   const rs = el("select"); rooms.forEach((r) => rs.append(new Option(r.name, r.id)));
+  const pick = COV_ROOM_PICK || (locCard && locCard.roomId);
+  if (pick && rooms.some((r) => r.id === pick)) rs.value = pick;
   const ps = el("select");
   const fillPresets = () => {
     ps.innerHTML = "";
@@ -7760,7 +7783,11 @@ function coverageStart(shot, problem) {
     ps.append(new Option(shot.blocking && (shot.blocking.chars || []).length ? "From this shot's 2D blocking (drag into place)" : "This shot's characters, side by side", "__shot"));
     ps.append(new Option("Empty room (add people by hand)", "__empty"));
   };
-  rs.onchange = fillPresets; fillPresets();
+  const editRoom = el("button", null, "EDIT THIS LOCATION ON THE PLAN");
+  editRoom.title = "Open the chosen location in the builder (locations built by hand can't be edited there yet)";
+  editRoom.onclick = () => openRoomBuilder({ roomId: rs.value, assetId: locCard ? locCard.id : null }, { shotId: shot.id });
+  const syncEdit = () => { const r = rooms.find((x) => x.id === rs.value); editRoom.disabled = !(r && r.draft); };
+  rs.onchange = () => { fillPresets(); syncEdit(); }; fillPresets(); syncEdit();
   const go = el("button", "primary", "START COVERAGE");
   go.onclick = async () => {
     go.disabled = true;
@@ -7769,6 +7796,8 @@ function coverageStart(shot, problem) {
   };
   const lab = (t, n) => { const l = el("label", "rc-covfield"); l.append(el("span", null, t), n); return l; };
   box.append(lab("ROOM", rs), lab("BLOCKING", ps), go);
+  const more = el("div", "acts"); more.append(build, editRoom);
+  box.append(more);
   return box;
 }
 
@@ -7814,7 +7843,12 @@ function coverageToolbar(shot, cov, room) {
   const pg = el("button", COV_PAGES_OPEN ? "on" : null, "STORYBOARD PAGES");
   pg.title = "Lay the rendered setups out on storyboard pages with a Seedance prompt (the Nexus workflow)";
   pg.onclick = () => { COV_PAGES_OPEN = !COV_PAGES_OPEN; renderEpisode(); };
-  t.append(all, fin, flip, restart, addCam, mk, pg);
+  const editLoc = el("button", null, "EDIT LOCATION");
+  editLoc.title = room.draft ? "Open this location in the builder (drag pieces, move the door, add an outside, or ask Claude for a change). Renders made before the edit read OUT OF DATE." : "This location was built by hand, so it can't be edited on the plan. Build a new one from its floor plan instead.";
+  editLoc.disabled = running || !room.draft;
+  const locCard = (shot.refs || []).map((id) => (EP.assets || []).find((a) => a.id === id)).find((a) => a && a.type === "location");
+  editLoc.onclick = () => openRoomBuilder({ roomId: room.id, assetId: locCard ? locCard.id : null }, { shotId: shot.id });
+  t.append(all, fin, flip, restart, addCam, mk, pg, editLoc);
   if (COV_NOTE) { t.append(el("div", "rc-covjob", COV_NOTE)); COV_NOTE = null; }
   if (COV_JOB && COV_JOB.shotId === shot.id) {
     const j = COV_JOB;
@@ -7856,19 +7890,33 @@ async function coveragePoll() {
 // The proposed cameras follow live (the browser runs the same proposal as the
 // server); the change is saved when the mouse is released (one ⌘Z).
 function coveragePlan(room, cov, poses, shot) {
-  const { w, d } = room.size, pad = 0.7, S = 60;
-  const W = (w + 2 * pad) * S, H = (d + 2 * pad) * S;
-  const X = (x) => ((x + pad) * S).toFixed(1), Y = (y) => ((d - y + pad) * S).toFixed(1);
+  const { w, d } = room.size, pad = 0.7, ext = room.kind === "exterior";
+  const bd = boundsOf(room), bw = bd.x1 - bd.x0, bh = bd.y1 - bd.y0; // the room plus any ground outside it
+  // An open exterior opens zoomed to the people and cameras (FIT shows the whole lot); zoom and pan are kept per shot.
+  const peopleBox = () => {
+    const pts = [...(cov.marks || []).map((m) => [m.x, m.y]), ...(cov.setups || []).flatMap((st) => [[st.pos[0], st.pos[1]], [st.target[0], st.target[1]]])];
+    if (!pts.length) return bd;
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    return { x0: Math.min(...xs) - 10, x1: Math.max(...xs) + 10, y0: Math.min(...ys) - 10, y1: Math.max(...ys) + 10 };
+  };
+  const view = ext ? extViewOf(`cov${shot ? shot.id : room.id}`, bd, peopleBox()) : null;
+  let F = ext ? extFrame(bd, view) : null;
+  let S = Math.min(60, 720 / Math.max(bw, bh));
+  let W = (bw + 2 * pad) * S, H = (bh + 2 * pad) * S;
+  const X = (x) => (ext ? F.X(x) : ((x - bd.x0 + pad) * S).toFixed(1)), Y = (y) => (ext ? F.Y(y) : ((bd.y1 - y + pad) * S).toFixed(1));
   const ovr = cov.objects || {};
+  const buildRoom = () => {
   const roomParts = [];
+  if (room.bounds && !ext) roomParts.push(`<rect x="${X(bd.x0)}" y="${Y(bd.y1)}" width="${bw * S}" height="${bh * S}" fill="#1b1a16" stroke="none"/><text x="${X(bd.x0) - -6}" y="${Y(bd.y1) - -16}" class="wall-n" text-anchor="start">OUTSIDE</text>`);
   roomParts.push(`<rect x="${X(0)}" y="${Y(d)}" width="${w * S}" height="${d * S}" fill="#141414" stroke="none"/>`);
   for (const o of room.objects || []) {
     if (o.plan === false || (ovr[o.name] && ovr[o.name].hidden)) continue;
-    if (o.parent && o.name === "Door") continue;
+    if (o.parent) continue; // door leaves: drawn as a line + swing below
     if (o.b) {
       let [x0, x1, y0, y1] = o.b;
       if (ovr[o.name] && ovr[o.name].at) { const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, [ax, ay] = ovr[o.name].at; x0 += ax - cx; x1 += ax - cx; y0 += ay - cy; y1 += ay - cy; }
-      roomParts.push(`<rect x="${X(x0)}" y="${Y(y1)}" width="${((x1 - x0) * S).toFixed(1)}" height="${((y1 - y0) * S).toFixed(1)}" class="${o.wall ? "wall" : "obj"}"/>`);
+      if (o.rot && o.fp) roomParts.push(`<rect x="${(-(o.fp[0] * S) / 2).toFixed(1)}" y="${(-(o.fp[1] * S) / 2).toFixed(1)}" width="${(o.fp[0] * S).toFixed(1)}" height="${(o.fp[1] * S).toFixed(1)}" transform="translate(${X((x0 + x1) / 2)} ${Y((y0 + y1) / 2)}) rotate(${-o.rot})" class="obj"/>`);
+      else roomParts.push(`<rect x="${X(x0)}" y="${Y(y1)}" width="${((x1 - x0) * S).toFixed(1)}" height="${((y1 - y0) * S).toFixed(1)}" class="${o.wall ? "wall" : "obj"}"/>`);
       if (o.label) roomParts.push(`<text x="${X((x0 + x1) / 2)}" y="${Y((y0 + y1) / 2)}" class="lbl">${esc(o.label)}</text>`);
     } else if (o.c) {
       let [x, y, , , r] = o.c;
@@ -7881,31 +7929,43 @@ function coveragePlan(room, cov, poses, shot) {
     if (!o.parent || !o.b) continue;
     const h = (room.objects || []).find((x) => x.name === o.parent);
     if (!h || !h.hinge) continue;
-    const ang = (((ovr[h.name] && ovr[h.name].rotZ) ?? h.rotZ ?? 0) * Math.PI) / 180, L = o.b[1] - o.b[0];
-    const [hx, hy] = h.hinge;
-    roomParts.push(`<line x1="${X(hx)}" y1="${Y(hy)}" x2="${X(hx + L * Math.cos(ang))}" y2="${Y(hy + L * Math.sin(ang))}" class="door"/>`);
-    roomParts.push(`<path d="M${X(hx + L)} ${Y(hy)} A ${L * S} ${L * S} 0 0 0 ${X(hx + L * Math.cos(ang))} ${Y(hy + L * Math.sin(ang))}" class="swing"/>`);
+    const dl = doorLeaf(h, o, (ovr[h.name] && ovr[h.name].rotZ) ?? h.rotZ ?? 0);
+    roomParts.push(`<line x1="${X(dl.hinge[0])}" y1="${Y(dl.hinge[1])}" x2="${X(dl.open[0])}" y2="${Y(dl.open[1])}" class="door"/>`);
+    if (dl.open[0] !== dl.shut[0] || dl.open[1] !== dl.shut[1]) roomParts.push(`<path d="M${X(dl.shut[0])} ${Y(dl.shut[1])} A ${dl.L * S} ${dl.L * S} 0 0 ${dl.ccw ? 0 : 1} ${X(dl.open[0])} ${Y(dl.open[1])}" class="swing"/>`);
   }
   const wn = room.walls || {};
-  if (wn.S) roomParts.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + 34}" class="wall-n">${esc(wn.S)}</text>`);
-  if (wn.N) roomParts.push(`<text x="${X(w / 2)}" y="${Y(d) - 20}" class="wall-n">${esc(wn.N)}</text>`);
-  const roomSvg = roomParts.join("");
+  const shortWall = (t) => (String(t).length > 34 ? `${String(t).slice(0, 32)}…` : t);
+  if (ext) {
+    roomParts.push(extOverlay(F, view, w, d, room.far, room.sun));
+    if (wn.S) roomParts.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + 16}" class="wall-n">S · ${esc(shortWall(wn.S))}</text>`);
+    if (wn.N) roomParts.push(`<text x="${X(w / 2)}" y="${Number(Y(d)) - 8}" class="wall-n">N · ${esc(shortWall(wn.N))}</text>`);
+    if (wn.W) roomParts.push(`<text transform="translate(${Number(X(0)) - 8} ${Y(d / 2)}) rotate(-90)" class="wall-n">W · ${esc(shortWall(wn.W))}</text>`);
+    if (wn.E) roomParts.push(`<text transform="translate(${Number(X(w)) + 14} ${Y(d / 2)}) rotate(90)" class="wall-n">E · ${esc(shortWall(wn.E))}</text>`);
+  } else {
+  if (wn.S) roomParts.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + 34}" class="wall-n">${esc(shortWall(wn.S))}</text>`);
+  if (wn.N) roomParts.push(`<text x="${X(w / 2)}" y="${Y(d) - 20}" class="wall-n">${esc(shortWall(wn.N))}</text>`);
+  }
+  return roomParts.join("");
+  };
   const [aw, ah] = String(EP.fmt || "9:16").split(":").map(Number);
 
   const box = el("div", "rc-covsvg");
+  const host = ext ? el("div") : box;
+  if (ext) box.append(host);
   let marks = JSON.parse(JSON.stringify(cov.marks || []));
   let setups = cov.setups || [];
 
   function draw() {
-    const parts = [`<clipPath id="covroom"><rect x="${X(0)}" y="${Y(d)}" width="${w * S}" height="${d * S}"/></clipPath>`, roomSvg];
+    if (ext) { F = extFrame(bd, view); S = F.S; W = F.W; H = F.H; }
+    const parts = [`<clipPath id="covroom"><rect x="${X(bd.x0)}" y="${Y(bd.y1)}" width="${bw * S}" height="${bh * S}"/></clipPath>`, ext ? `<rect x="0" y="0" width="${W}" height="${H}" fill="#101214"/>` : "", buildRoom()];
     const heads = marks.map((m) => headOf(m, marks, poses));
     if (heads.length >= 2) {
-      const [a, b] = heads, dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l, E = 12;
+      const [a, b] = heads, dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l, E = ext ? 1000 : 12;
       parts.push(`<line clip-path="url(#covroom)" x1="${X(a.x - ux * E)}" y1="${Y(a.y - uy * E)}" x2="${X(b.x + ux * E)}" y2="${Y(b.y + uy * E)}" class="axis"/>`);
     }
     for (const s of setups) {
       const [px, py] = s.pos, [tx, ty] = s.target;
-      const ang = Math.atan2(ty - py, tx - px), half = (fovDeg(s.lens, aw || 9, ah || 16) * Math.PI) / 360, R = 1.3;
+      const ang = Math.atan2(ty - py, tx - px), half = (fovDeg(s.lens, aw || 9, ah || 16) * Math.PI) / 360, R = ext ? 34 / S : 1.3;
       parts.push(`<g class="cam${COV_SEL === s.id ? " sel" : ""}" data-setup="${esc(s.id)}">`
         + `<path d="M${X(px)} ${Y(py)} L${X(px + R * Math.cos(ang + half))} ${Y(py + R * Math.sin(ang + half))} M${X(px)} ${Y(py)} L${X(px + R * Math.cos(ang - half))} ${Y(py + R * Math.sin(ang - half))}" class="fov"/>`
         + `<circle cx="${X(px)}" cy="${Y(py)}" r="11" class="body"/>`
@@ -7916,23 +7976,26 @@ function coveragePlan(room, cov, poses, shot) {
     marks.forEach((m, i) => {
       const col = `rgb(${(m.color || [0.8, 0.8, 0.8]).map((c) => Math.round(c * 255)).join(",")})`;
       const f = (faceDeg(m, marks) * Math.PI) / 180, h = heads[i];
-      const hx = m.x + 0.45 * Math.cos(f), hy = m.y + 0.45 * Math.sin(f);
+      const tk = ext ? Math.max(0.45, 18 / S) : 0.45, mr = ext ? Math.max(0.2, 7 / S) : 0.2;
+      const hx = m.x + tk * Math.cos(f), hy = m.y + tk * Math.sin(f);
       parts.push(`<g class="mkg" data-key="${esc(m.key)}">`
-        + `<circle cx="${X(m.x)}" cy="${Y(m.y)}" r="${0.2 * S}" fill="${col}" fill-opacity=".25" stroke="${col}" class="mbody"/>`
+        + `<circle cx="${X(m.x)}" cy="${Y(m.y)}" r="${mr * S}" fill="${col}" fill-opacity=".25" stroke="${col}" class="mbody"/>`
         + `<line x1="${X(m.x)}" y1="${Y(m.y)}" x2="${X(hx)}" y2="${Y(hy)}" stroke="${col}" stroke-width="2"/>`
         + `<circle cx="${X(h.x)}" cy="${Y(h.y)}" r="5" fill="${col}" pointer-events="none"/>`
         + `<circle cx="${X(hx)}" cy="${Y(hy)}" r="7" fill="#0a0a0a" stroke="${col}" stroke-width="2" class="fh"><title>Drag to turn ${esc(m.name)}</title></circle>`
         + `<text x="${Number(X(m.x)) + 16}" y="${Number(Y(m.y)) + 18}" class="mk" fill="${col}" pointer-events="none">${esc(m.name)}</text></g>`);
     });
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
   }
   draw();
+  if (ext) extControls(box, view, bd, () => F, draw, { fitPeople: peopleBox });
 
   const toRoom = (e) => {
     const svg = box.querySelector("svg");
     const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
     const p = pt.matrixTransform(svg.getScreenCTM().inverse());
-    return { x: p.x / S - pad, y: d - (p.y / S - pad) };
+    if (ext) return F.inv(p.x, p.y);
+    return { x: p.x / S - pad + bd.x0, y: bd.y1 - (p.y / S - pad) };
   };
   let drag = null;
   box.addEventListener("pointerdown", (e) => {
@@ -7965,7 +8028,7 @@ function coveragePlan(room, cov, poses, shot) {
     const p = toRoom(e);
     if (drag.cam) {
       const k = drag.aim ? "target" : "pos";
-      drag.cam[k] = [Math.round(Math.min(w - 0.1, Math.max(0.1, p.x)) * 100) / 100, Math.round(Math.min(d - 0.1, Math.max(0.1, p.y)) * 100) / 100, drag.cam[k][2]];
+      drag.cam[k] = [Math.round(Math.min(bd.x1 - 0.1, Math.max(bd.x0 + 0.1, p.x)) * 100) / 100, Math.round(Math.min(bd.y1 - 0.1, Math.max(bd.y0 + 0.1, p.y)) * 100) / 100, drag.cam[k][2]];
       drag.moved = true;
       draw();
       return;
@@ -7974,8 +8037,8 @@ function coveragePlan(room, cov, poses, shot) {
       // Snap to 5°; a mark turned by hand stops following "toward".
       drag.m.face = Math.round(((Math.atan2(p.y - drag.m.y, p.x - drag.m.x) * 180) / Math.PI + 360) % 360 / 5) * 5 % 360;
     } else {
-      drag.m.x = Math.round(Math.min(w - 0.15, Math.max(0.15, p.x)) * 100) / 100;
-      drag.m.y = Math.round(Math.min(d - 0.15, Math.max(0.15, p.y)) * 100) / 100;
+      drag.m.x = Math.round(Math.min(bd.x1 - 0.15, Math.max(bd.x0 + 0.15, p.x)) * 100) / 100;
+      drag.m.y = Math.round(Math.min(bd.y1 - 0.15, Math.max(bd.y0 + 0.15, p.y)) * 100) / 100;
     }
     drag.moved = true;
     setups = repropose(room, { ...cov, marks }, poses);
@@ -8159,7 +8222,7 @@ function coverageCard(shot, cov, s) {
   const c = el("div", "rc-covcard" + (COV_SEL === s.id ? " sel" : ""));
   c.dataset.setup = s.id;
   const latest = covLatest(cov, s.id);
-  const stale = latest && latest.s.sig !== renderSig(s, cov.marks, cov.objects);
+  const stale = latest && latest.s.sig !== renderSig(s, cov.marks, cov.objects, cov.roomHash);
   const h = el("div", "h");
   h.append(el("b", null, s.id[0]), el("span", "n", s.name), el("span", "m", `${s.lens} MM · ${s.pos[2].toFixed(2)} M`));
   c.append(h);
@@ -8449,7 +8512,7 @@ async function composeCoveragePages({ shot, cov, room, items, layout, pageCount 
     x.fillStyle = RED; x.font = `600 44px ${SANS}`; x.fillText("LAYOUT NOTE", tx, y); y += 70;
     x.fillStyle = INK; x.font = `400 34px ${SANS}`;
     const walls = room.walls || {};
-    y = drawText(x, `${room.name}: about ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m. The plan is seen from above with ${walls.S || "the front wall"} at the bottom.`, tx, y, tw, 46) + 20;
+    y = drawText(x, room.kind === "exterior" ? `${room.name}: open exterior, lot about ${room.size.w} × ${room.size.d} m. The plan is seen from above with north at the top.` : `${room.name}: about ${room.size.w} × ${room.size.d} m, ceiling ${room.size.h} m. The plan is seen from above with ${walls.S || "the front wall"} at the bottom.`, tx, y, tw, 46) + 20;
     for (const k of ["N", "E", "S", "W"]) if (walls[k]) y = drawText(x, `${k}: ${walls[k]}`, tx, y, tw, 46);
     y += 20;
     for (const m of marks) y = drawText(x, `${m.name}: ${((poses[m.pose] || {}).label || m.pose || "").toLowerCase()}${m.look ? `, looking at ${(marks.find((o) => o.key === m.look) || {}).name || m.look}` : ""}.`, tx, y, tw, 46);
@@ -8556,5 +8619,788 @@ function coverageKeyframeGenerate(shot, chars) {
       await reloadEpisode(shot.id);
     } catch (e) { go.disabled = false; go.textContent = label; fail(e); }
   };
+  return box;
+}
+
+// ---------- Exterior plans (L3): zoom, pan, grid, north arrow, far landmarks, sun ----------
+// An exterior's plan is a fixed 800 × 560 viewport onto the lot: zoom (wheel, + / −, FIT) and pan (drag empty
+// space) change the scale, so people, cameras and labels keep their screen size. Interiors keep the old fixed fit.
+const PLAN_VIEW = {};
+const EXT_VW = 800, EXT_VH = 560;
+const extFit = (bd) => Math.min((EXT_VW - 60) / (bd.x1 - bd.x0), (EXT_VH - 60) / (bd.y1 - bd.y0));
+function extFrame(bd, view) {
+  const S = extFit(bd) * view.z, W = EXT_VW, H = EXT_VH;
+  return { S, W, H, X: (x) => (W / 2 + (x - view.cx) * S).toFixed(1), Y: (y) => (H / 2 - (y - view.cy) * S).toFixed(1),
+    inv: (px, py) => ({ x: (px - W / 2) / S + view.cx, y: view.cy - (py - H / 2) / S }) };
+}
+function extFitView(v, bd, box) {
+  const bw = Math.max(box.x1 - box.x0, 5), bh = Math.max(box.y1 - box.y0, 5);
+  const S = Math.min((EXT_VW - 80) / bw, (EXT_VH - 80) / bh);
+  v.z = Math.min(80, Math.max(0.15, S / extFit(bd))); v.cx = (box.x0 + box.x1) / 2; v.cy = (box.y0 + box.y1) / 2;
+}
+function extViewOf(key, bd, fitBox) {
+  let v = PLAN_VIEW[key];
+  if (!v) { v = PLAN_VIEW[key] = { z: 1, cx: (bd.x0 + bd.x1) / 2, cy: (bd.y0 + bd.y1) / 2 }; if (fitBox) extFitView(v, bd, fitBox); }
+  return v;
+}
+const extDist = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1).replace(/\.0$/, "")} km` : `${Math.round(m)} m`);
+const extSvgPt = (box, e) => { const svg = box.querySelector("svg"); const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); };
+// Zoom buttons, wheel zoom around the pointer, and pan by dragging empty space. onclick(moved) runs on a plain click on empty space.
+function extControls(box, view, bd, getFrame, redraw, { fitPeople = null, onclick = null } = {}) {
+  const clamp = (z) => Math.min(80, Math.max(0.15, z));
+  const bar = el("div", "rc-zoombar");
+  const b = (t, title, fn) => { const x = el("button", null, t); x.title = title; x.onclick = (e) => { e.stopPropagation(); fn(); redraw(); }; bar.append(x); };
+  b("+", "Zoom in", () => { view.z = clamp(view.z * 1.5); });
+  b("−", "Zoom out", () => { view.z = clamp(view.z / 1.5); });
+  b("FIT", "Fit the whole lot", () => extFitView(view, bd, bd));
+  if (fitPeople) b("FIT PEOPLE", "Zoom to the people and cameras", () => extFitView(view, bd, fitPeople()));
+  box.append(bar);
+  box.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const p = extSvgPt(box, e), w0 = getFrame().inv(p.x, p.y);
+    view.z = clamp(view.z * Math.exp(-e.deltaY / 300));
+    const w1 = getFrame().inv(p.x, p.y); view.cx += w0.x - w1.x; view.cy += w0.y - w1.y;
+    redraw();
+  }, { passive: false });
+  let pan = null;
+  box.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("[data-piece],[data-op],[data-far],[data-sun],.rh,g.mkg,g.cam,.aim,.rc-zoombar")) return;
+    const p = extSvgPt(box, e);
+    pan = { sx: p.x, sy: p.y, cx: view.cx, cy: view.cy, moved: false };
+    box.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!pan) return;
+    const p = extSvgPt(box, e), S = getFrame().S;
+    if (!pan.moved && Math.hypot(p.x - pan.sx, p.y - pan.sy) < 4) return;
+    pan.moved = true; view.cx = pan.cx - (p.x - pan.sx) / S; view.cy = pan.cy + (p.y - pan.sy) / S; redraw();
+  });
+  const end = () => { if (!pan) return; const m = pan.moved; pan = null; if (!m && onclick) onclick(); };
+  box.addEventListener("pointerup", end); box.addEventListener("pointercancel", end);
+}
+// Where a compass bearing leaves the lot's border, as a point in metres.
+function extBorderPoint(w, d, bearing) {
+  const [ux, uy] = bearingVec(bearing), t = Math.min(ux ? w / 2 / Math.abs(ux) : Infinity, uy ? d / 2 / Math.abs(uy) : Infinity);
+  return { x: w / 2 + ux * t, y: d / 2 + uy * t, ux, uy };
+}
+// Grid (1/2/5/10… m by zoom), lot outline, north arrow, scale bar, far-landmark ticks and the sun on the border.
+function extOverlay(F, view, w, d, far, sun) {
+  const { S, W, H, X, Y } = F, P = [];
+  const nice = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  const step = nice.find((n) => n * S >= 36) || 1000;
+  const gx0 = Math.max(0, view.cx - W / 2 / S), gx1 = Math.min(w, view.cx + W / 2 / S), gy0 = Math.max(0, view.cy - H / 2 / S), gy1 = Math.min(d, view.cy + H / 2 / S);
+  if (gx1 > gx0 && gy1 > gy0) {
+    for (let x = Math.ceil(gx0 / step) * step; x <= gx1; x += step) P.push(`<line x1="${X(x)}" y1="${Y(gy0)}" x2="${X(x)}" y2="${Y(gy1)}" class="grid"/>`);
+    for (let y = Math.ceil(gy0 / step) * step; y <= gy1; y += step) P.push(`<line x1="${X(gx0)}" y1="${Y(y)}" x2="${X(gx1)}" y2="${Y(y)}" class="grid"/>`);
+  }
+  P.push(`<rect x="${X(0)}" y="${Y(d)}" width="${(w * S).toFixed(1)}" height="${(d * S).toFixed(1)}" class="lot"/>`);
+  const bar = nice.filter((n) => n * S <= 150).pop() || 1;
+  P.push(`<line x1="20" y1="${H - 22}" x2="${(20 + bar * S).toFixed(1)}" y2="${H - 22}" class="scalebar"/><text x="20" y="${H - 28}" class="lbl" text-anchor="start" style="text-anchor:start">${bar} m · grid ${step} m</text>`);
+  P.push(`<g class="northarrow"><line x1="${W - 30}" y1="64" x2="${W - 30}" y2="30"/><path d="M${W - 30} 24 l-5 12 h10z"/><text x="${W - 30}" y="82" class="wall-n">N</text></g>`);
+  for (const f of far || []) {
+    const b = extBorderPoint(w, d, f.bearing), px = Number(X(b.x)), py = Number(Y(b.y));
+    const tx = px + b.ux * 14, ty = py - b.uy * 14, anchor = b.ux > 0.3 ? "start" : b.ux < -0.3 ? "end" : "middle";
+    P.push(`<line x1="${px}" y1="${py}" x2="${tx}" y2="${ty}" class="fartick"/><circle cx="${px}" cy="${py}" r="6" class="far" data-far="${esc(f.id)}"><title>${esc(f.label)}: drag along the border to change its bearing</title></circle>`
+      + `<text x="${tx + b.ux * 4}" y="${ty - b.uy * 4 + 3}" class="farl" style="text-anchor:${anchor}">${esc(f.label)} · ${extDist(f.dist)}</text>`);
+  }
+  if (sun) {
+    const b = extBorderPoint(w, d, sun.az), px = Number(X(b.x)), py = Number(Y(b.y));
+    const tx = px + b.ux * 20, ty = py - b.uy * 20, anchor = b.ux > 0.3 ? "start" : b.ux < -0.3 ? "end" : "middle";
+    P.push(`<circle cx="${tx}" cy="${ty}" r="7" class="sunmark" data-sun="1"><title>The sun: drag to change its compass direction</title></circle><text x="${tx + b.ux * 12}" y="${ty - b.uy * 12 + 3}" class="farl" style="text-anchor:${anchor}">sun ${sun.el}°</text>`);
+  }
+  return P.join("");
+}
+
+// ---------- Location builder (Coverage Generator step L1, 2026-10-30) ----------
+// A full-window mode like the Coverage workspace. A location is drafted by
+// Claude from a floor plan + reference photos (or pasted back from your own
+// chat, free), shown as a PROPOSAL on the plan, corrected here by dragging and
+// by the fields, checked in Blender (a view from each wall + top-down), and
+// SAVED as a room file in the series. The session lives on the episode
+// (EP.claude.rooms) until closed; edits here have their own UNDO (⌘Z).
+let ROOM_BUILDER = null;   // { key, back: { shotId } | { vault: true } }
+let RB_SEL = null;         // { kind: "piece" | "opening", id }
+let RB_JOB = null;         // a running room check
+let RB_STRETCH = true;     // changing the room size stretches the layout with it (furniture keeps its size)
+let COV_ROOM_PICK = null;  // room to preselect on the coverage start screen
+LLM_EST.room = { in: 4000, out: 5500 }; // + ~800 in per image. Measured 2026-10-30, Opus, plan + 2 photos: 6,193 in (2,877 + 3,316 cache write), 5,453 out = $0.137
+
+const rbSession = () => ROOM_BUILDER && ((EP.claude || {}).rooms || {})[ROOM_BUILDER.key];
+async function openRoomBuilder(opts, back) {
+  try {
+    const s = await post("/api/episode/rooms/open", { dir: EP.dir, ...opts });
+    ROOM_BUILDER = { key: s.key, back }; RB_SEL = null;
+    if (!COV_BLENDER) COV_BLENDER = await api("/api/coverage/blender").catch(() => null);
+    await reloadEpisode();
+  } catch (e) { fail(e); }
+}
+// ACCEPT & BUILD: take Claude's proposal if one is waiting, save the location, then go straight on to the
+// camera set-ups for the shot the builder was opened from (or back to where it was opened).
+async function rbBuild(s) {
+  try {
+    if (s.proposal) await post("/api/episode/rooms/proposal", { dir: EP.dir, key: s.key, action: "accept" });
+    const changed = s.proposal || !s.roomId || JSON.stringify(s.draft) !== s.savedSig;
+    const r = changed ? await post("/api/episode/rooms/save", { dir: EP.dir, key: s.key }) : { id: s.roomId, file: s.roomId };
+    COV_ROOM_PICK = r.id;
+    const shotId = ROOM_BUILDER && ROOM_BUILDER.back && ROOM_BUILDER.back.shotId;
+    const shot = shotId && EP.shots.find((x) => x.id === shotId);
+    if (shot && shot.coverage) {
+      // Editing the location of a shot that already has camera set-ups: go back to them (renders made before the edit read out of date).
+      ROOM_BUILDER = null; RB_SEL = null; COV_ROOMS = null;
+      flashNote(`Saved: ${r.file}. Back to the camera set-ups.`);
+      await reloadEpisode(shotId);
+    } else if (shotId) {
+      await post("/api/episode/coverage/start", { dir: EP.dir, shotId, roomId: r.id, presetId: "__shot" });
+      ROOM_BUILDER = null; RB_SEL = null; COV_ROOMS = null;
+      flashNote(`Built and saved: ${r.file}. These are the camera set-ups.`);
+      await reloadEpisode(shotId);
+    } else {
+      ROOM_BUILDER = null; RB_SEL = null; COV_ROOMS = null;
+      flashNote(`Built and saved: ${r.file}.`);
+      await reloadEpisode();
+    }
+  } catch (e) { fail(e); await reloadEpisode(); }
+}
+function closeRoomBuilder() { ROOM_BUILDER = null; RB_SEL = null; COV_ROOMS = null; renderEpisode(); }
+async function rbSave(draft) {
+  try { await post("/api/episode/rooms/edit", { dir: EP.dir, key: ROOM_BUILDER.key, draft }); await reloadEpisode(); } catch (e) { fail(e); }
+}
+async function rbUndo() {
+  try { await post("/api/episode/rooms/undo", { dir: EP.dir, key: ROOM_BUILDER.key }); await reloadEpisode(); } catch (e) { fail(e); }
+}
+const rbClone = (x) => JSON.parse(JSON.stringify(x));
+
+function roomBuilder() {
+  const s = rbSession();
+  const w = el("div", "rc-cov rc-rb");
+  const head = el("div", "rc-covhead");
+  const back = el("button", "rc-covback", ROOM_BUILDER.back && ROOM_BUILDER.back.shotId ? "← COVERAGE" : "← BACK");
+  back.title = "Leave the builder (Esc). The session stays until you close it; nothing unsaved is written to a room file.";
+  back.onclick = closeRoomBuilder;
+  const ttl = el("div", "rc-covttl");
+  const draft0 = s && (s.draft || (s.proposal && s.proposal.draft));
+  ttl.append(el("span", "k", "LOCATION BUILDER"), el("span", "n", draft0 ? draft0.name : "New location"));
+  head.append(back, ttl, coverageBlenderChip());
+  w.append(head);
+  if (!s) { w.append(el("div", "rc-emptyst", "This builder session was closed.")); return w; }
+  const prop = s.proposal;
+  const draft = prop ? prop.draft : s.draft;
+  const main = el("div", "rc-covmain");
+  const left = el("div", "rc-covplan");
+  left.dataset.keepScroll = "rbplan";
+  left.append(rbToolbar(s));
+  if (prop) left.append(el("div", "rc-covprop-banner", `${prop.pasted ? "PASTED ANSWER" : "CLAUDE'S DRAFT"} ON THE PLAN · NOT APPLIED YET`));
+  if (draft) {
+    left.append(rbPlan(s, draft, !prop));
+    if (!prop) left.append(rbItemPanel(draft));
+    left.append(rbRoomPanel(draft, !prop, prop || s));
+  } else {
+    const e = el("div", "rc-rbempty");
+    e.append(el("p", null, "No draft yet. On the right: add the floor plan (a sketch or photo from above) and tick the reference photos, then DRAFT WITH CLAUDE — or use the free route with your own chat."));
+    const blank = el("button", null, "START FROM AN EMPTY ROOM");
+    blank.title = "A 4 × 5 m room with nothing in it, to build by hand";
+    blank.onclick = () => rbSave({});
+    e.append(blank);
+    e.append(el("p", null, "Or an open space (street, harbour, ship deck, rooftop) with compass directions, a horizon, far landmarks and a sun:"));
+    for (const [k, t] of Object.entries(EXTERIOR_TEMPLATES)) {
+      const b = el("button", null, `START A ${t.label}`);
+      b.title = "A starting exterior to correct on the plan, or to ask Claude to change";
+      b.onclick = () => rbSave(rbClone(t.draft));
+      e.append(b);
+    }
+    left.append(e);
+  }
+  const right = el("div", "rc-rbside");
+  right.dataset.keepScroll = "rbside";
+  right.append(rbSourcesPanel(s), rbClaudePanel(s));
+  if (prop) right.append(rbProposalPanel(prop));
+  right.append(rbChecksPanel(s, draft));
+  main.append(left, right);
+  w.append(main);
+  if (RB_JOB && RB_JOB.state === "running") setTimeout(rbPoll, 900);
+  return w;
+}
+
+function rbToolbar(s) {
+  const t = el("div", "rc-covtools");
+  const running = RB_JOB && RB_JOB.state === "running";
+  const undo = el("button", null, "UNDO");
+  undo.title = "Step back one edit on this draft (⌘Z)";
+  undo.disabled = !(s.history || []).length;
+  undo.onclick = rbUndo;
+  const ck = el("button", s.draft || s.proposal ? "primary" : null, running ? "CHECKING…" : s.proposal ? "CHECK THE PROPOSAL · FREE" : "ROOM CHECK · FREE");
+  ck.title = "Blender renders a view from each wall and a top-down plan (local, no cost, ~10 s)";
+  ck.disabled = running || !(s.draft || s.proposal) || !(COV_BLENDER && COV_BLENDER.ok);
+  ck.onclick = async () => {
+    try { RB_JOB = await post("/api/episode/rooms/check", { dir: EP.dir, key: s.key, which: s.proposal ? "proposal" : "draft" }); renderEpisode(); } catch (e) { fail(e); }
+  };
+  const unsaved = s.draft && JSON.stringify(s.draft) !== s.savedSig;
+  const sv = el("button", unsaved ? "primary" : null, s.roomId ? (unsaved ? "SAVE CHANGES" : "SAVED") : "SAVE LOCATION");
+  sv.disabled = !s.draft || !!s.proposal || (!!s.roomId && !unsaved);
+  sv.title = s.proposal ? "Accept or discard the proposal first" : "Write the room file into the series (the previous version is kept) and link it to the location card";
+  sv.onclick = async () => {
+    try {
+      const r = await post("/api/episode/rooms/save", { dir: EP.dir, key: s.key });
+      COV_ROOM_PICK = r.id;
+      flashNote(`Saved: ${r.file}`);
+      await reloadEpisode();
+    } catch (e) { fail(e); }
+  };
+  const cl = el("button", null, "CLOSE BUILDER…");
+  cl.title = "End this session (the saved room file stays)";
+  cl.onclick = async () => {
+    if (!confirm(unsaved || (!s.roomId && s.draft) ? "Close the builder? The changes since the last save are lost (the saved location, if any, stays)." : "Close the builder?")) return;
+    try { await post("/api/episode/rooms/close", { dir: EP.dir, key: s.key }); ROOM_BUILDER = null; COV_ROOMS = null; await reloadEpisode(); } catch (e) { fail(e); }
+  };
+  const bd = el("button", "primary", s.proposal ? "ACCEPT & BUILD" : "BUILD & CONTINUE");
+  bd.title = (s.proposal ? "Use the proposal, save it as the location" : "Save the location") + (ROOM_BUILDER.back && ROOM_BUILDER.back.shotId ? " and go on to the camera set-ups for this shot" : "");
+  bd.disabled = !(s.draft || s.proposal);
+  bd.onclick = () => rbBuild(s);
+  sv.className = ""; ck.className = "";
+  t.append(bd, undo, ck, sv, cl);
+  if (s.roomId) t.append(el("span", "rc-muted", `room file: ${s.roomId}${unsaved ? " · unsaved changes" : ""}`));
+  else if (s.draft && !s.proposal) t.append(el("span", "rc-muted", "not saved yet: press SAVE LOCATION to keep it"));
+  else if (s.proposal) t.append(el("span", "rc-muted", "a proposal is waiting on the right: ACCEPT & BUILD or DISCARD it"));
+  if (RB_JOB && RB_JOB.kind === "roomcheck") {
+    const j = RB_JOB;
+    const st = el("div", "rc-covjob" + (j.state === "error" ? " bad" : ""));
+    if (j.state === "running") { const bar = el("span", "t"); const i = el("i"); i.style.width = `${pctOf(j.done, j.total)}%`; bar.append(i); st.append(el("span", null, `room check ${j.version} · ${j.done}/${j.total} views`), bar); }
+    else if (j.state === "error") st.append(el("span", null, `Room check failed: ${j.error}`));
+    else st.append(el("span", null, `room check ${j.version} done`));
+    t.append(st);
+  }
+  return t;
+}
+async function rbPoll() {
+  if (!RB_JOB || RB_JOB.state !== "running" || !ROOM_BUILDER) return;
+  if (rbPoll.busy) return;
+  rbPoll.busy = true;
+  try {
+    RB_JOB = await api(`/api/coverage/job?id=${encodeURIComponent(RB_JOB.id)}`);
+    if (RB_JOB.state === "running") {
+      const st = document.querySelector(".rc-rb .rc-covjob");
+      if (st) { const i = st.querySelector(".t i"); if (i) i.style.width = `${pctOf(RB_JOB.done, RB_JOB.total)}%`; st.firstChild.textContent = `room check ${RB_JOB.version} · ${RB_JOB.done}/${RB_JOB.total} views`; }
+      setTimeout(rbPoll, 900);
+    } else await reloadEpisode();
+  } catch (e) { RB_JOB = { ...RB_JOB, state: "error", error: e.message }; renderEpisode(); }
+  rbPoll.busy = false;
+}
+
+// The plan: same drawing as the coverage plan (front wall at the bottom).
+// Drag a piece to move it, its corner square to resize it; drag a door or
+// window along its wall. Saved (one UNDO step) when the mouse is released.
+function rbPlan(s, draft0, editable) {
+  let draft = rbClone(draft0);
+  const { w, d } = draft.size, pad = 0.9, ext = draft.kind === "exterior";
+  const bd = outsideBounds(draft) || { x0: 0, x1: w, y0: 0, y1: d }, bw = bd.x1 - bd.x0, bh = bd.y1 - bd.y0;
+  const view = ext ? extViewOf(`rb${s.key}`, bd) : null;
+  let F = ext ? extFrame(bd, view) : null;
+  let S = Math.max(14, Math.min(90, 520 / Math.max(bw, bh)));
+  let W = (bw + 2 * pad) * S, H = (bh + 2 * pad) * S;
+  const X = (x) => (ext ? F.X(x) : ((x - bd.x0 + pad) * S).toFixed(1)), Y = (y) => (ext ? F.Y(y) : ((bd.y1 - y + pad) * S).toFixed(1));
+  const lim = ext ? { x0: -300, x1: w + 300, y0: -300, y1: d + 300 } : { x0: 0, x1: w, y0: 0, y1: d };
+  const flagged = new Set(scaleFlags(draft).map((f) => f.id).filter(Boolean));
+  const box = el("div", "rc-covsvg rc-rbsvg");
+  const host = ext ? el("div") : box;
+  if (ext) box.append(host);
+  function draw() {
+    if (ext) { F = extFrame(bd, view); S = F.S; W = F.W; H = F.H; }
+    const room = compileRoom(draft, { id: "plan" });
+    const P = [];
+    if (ext) P.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="#101214"/>`);
+    if (outsideBounds(draft)) P.push(`<rect x="${X(bd.x0)}" y="${Y(bd.y1)}" width="${bw * S}" height="${bh * S}" fill="#1b1a16"/><text x="${Number(X(bd.x0)) + 6}" y="${Number(Y(bd.y1)) + 16}" class="wall-n" text-anchor="start">OUTSIDE · ${esc(draft.ground.replace(/_/g, " "))}</text>`);
+    P.push(`<rect x="${X(0)}" y="${Y(d)}" width="${w * S}" height="${d * S}" fill="#141414"/>`);
+    for (const o of room.objects) if (o.wall) P.push(`<rect x="${X(o.b[0])}" y="${Y(o.b[3])}" width="${((o.b[1] - o.b[0]) * S).toFixed(1)}" height="${((o.b[3] - o.b[2]) * S).toFixed(1)}" class="wall"/>`);
+    for (const p of draft.pieces) {
+      const cls = `obj pc${RB_SEL && RB_SEL.kind === "piece" && RB_SEL.id === p.id ? " sel" : ""}${flagged.has(p.id) ? " flag" : ""}${p.z0 > 0.3 ? " high" : ""}`;
+      if (p.shape === "cylinder") P.push(`<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="${((p.w / 2) * S).toFixed(1)}" class="${cls}" data-piece="${esc(p.id)}"/>`);
+      else if (p.rot) P.push(`<rect x="${(-(p.w * S) / 2).toFixed(1)}" y="${(-(p.d * S) / 2).toFixed(1)}" width="${(p.w * S).toFixed(1)}" height="${(p.d * S).toFixed(1)}" transform="translate(${X(p.x)} ${Y(p.y)}) rotate(${-p.rot})" class="${cls}" data-piece="${esc(p.id)}"/>`);
+      else P.push(`<rect x="${X(p.x - p.w / 2)}" y="${Y(p.y + p.d / 2)}" width="${(p.w * S).toFixed(1)}" height="${(p.d * S).toFixed(1)}" class="${cls}" data-piece="${esc(p.id)}"/>`);
+      P.push(`<text x="${X(p.x)}" y="${Y(p.y)}" class="lbl${p.landmark ? " lm" : ""}">${esc(p.label)}</text>`);
+    }
+    for (const o of draft.openings) {
+      const g = openingGeometry(draft, o);
+      const sel = RB_SEL && RB_SEL.kind === "opening" && RB_SEL.id === o.id;
+      P.push(`<line x1="${X(g.a[0])}" y1="${Y(g.a[1])}" x2="${X(g.b[0])}" y2="${Y(g.b[1])}" class="op ${o.kind}${sel ? " sel" : ""}${flagged.has(o.id) ? " flag" : ""}" data-op="${esc(o.id)}"><title>${esc(o.label)}</title></line>`);
+      if (o.kind === "door") {
+        const q = doorParts(draft, o), L = o.to - o.from;
+        const [hx, hy] = q.hinge;
+        const alongX = g.axis === "x";
+        const base = alongX ? ((o.hinge === "W") ? 0 : Math.PI) : ((o.hinge === "S") ? Math.PI / 2 : -Math.PI / 2);
+        const a = base + (q.rotZ * Math.PI) / 180;
+        const ex = hx + L * Math.cos(a), ey = hy + L * Math.sin(a), cx = hx + L * Math.cos(base), cy = hy + L * Math.sin(base);
+        P.push(`<line x1="${X(hx)}" y1="${Y(hy)}" x2="${X(ex)}" y2="${Y(ey)}" class="door"/>`);
+        if (q.rotZ) P.push(`<path d="M${X(cx)} ${Y(cy)} A ${L * S} ${L * S} 0 0 ${q.rotZ > 0 ? 0 : 1} ${X(ex)} ${Y(ey)}" class="swing"/>`);
+        else P.push(`<circle cx="${X(hx)}" cy="${Y(hy)}" r="3" class="hingept"/>`);
+      }
+      const mx = (g.a[0] + g.b[0]) / 2 + g.inward[0] * 0.3, my = (g.a[1] + g.b[1]) / 2 + g.inward[1] * 0.3; // inside the room, clear of the wall name
+      if (sel || o.kind !== "door") P.push(`<text x="${X(mx)}" y="${Y(my)}" class="lbl op-l">${esc(o.label)}</text>`);
+    }
+    const wn = draft.walls;
+    if (ext) {
+      P.push(extOverlay(F, view, w, d, draft.far, draft.sun));
+      P.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + 16}" class="wall-n">S · ${esc(wn.S)}</text><text x="${X(w / 2)}" y="${Number(Y(d)) - 8}" class="wall-n">N · ${esc(wn.N)}</text>`
+        + `<text transform="translate(${Number(X(0)) - 8} ${Y(d / 2)}) rotate(-90)" class="wall-n">W · ${esc(wn.W)}</text><text transform="translate(${Number(X(w)) + 14} ${Y(d / 2)}) rotate(90)" class="wall-n">E · ${esc(wn.E)}</text>`);
+    } else {
+    P.push(`<text x="${X(w / 2)}" y="${Number(Y(0)) + S * 0.62}" class="wall-n">S · ${esc(wn.S)}</text>`);
+    P.push(`<text x="${X(w / 2)}" y="${Number(Y(d)) - S * 0.42}" class="wall-n">N · ${esc(wn.N)}</text>`);
+    P.push(`<text transform="translate(${Number(X(0)) - S * 0.45} ${Y(d / 2)}) rotate(-90)" class="wall-n">W · ${esc(wn.W)}</text>`);
+    P.push(`<text transform="translate(${Number(X(w)) + S * 0.45} ${Y(d / 2)}) rotate(90)" class="wall-n">E · ${esc(wn.E)}</text>`);
+    P.push(`<line x1="${X(0)}" y1="${Number(Y(0)) + S * 0.82}" x2="${X(1)}" y2="${Number(Y(0)) + S * 0.82}" class="scalebar"/><text x="${X(0.5)}" y="${Number(Y(0)) + S * 0.82 - 4}" class="lbl">1 m</text>`);
+    }
+    const sp = RB_SEL && RB_SEL.kind === "piece" && draft.pieces.find((p) => p.id === RB_SEL.id);
+    if (sp && editable && !sp.rot) P.push(`<rect x="${Number(X(sp.x + sp.w / 2)) - 6}" y="${Number(Y(sp.y - (sp.shape === "cylinder" ? 0 : sp.d / 2))) - 6}" width="12" height="12" class="rh"><title>Drag to resize</title></rect>`);
+    host.innerHTML = `<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" xmlns="http://www.w3.org/2000/svg">${P.join("")}</svg>`;
+  }
+  draw();
+  if (ext) extControls(box, view, bd, () => F, draw, { onclick: editable ? () => { if (RB_SEL) { RB_SEL = null; renderEpisode(); } } : null });
+  if (!editable) return box;
+  const toRoom = (e) => {
+    const svg = box.querySelector("svg"); const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    if (ext) return F.inv(p.x, p.y);
+    return { x: p.x / S - pad + bd.x0, y: bd.y1 - (p.y / S - pad) };
+  };
+  const snap = (v) => Math.round(v * 20) / 20;
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    const t = e.target;
+    const at = toRoom(e);
+    if (t.classList.contains("rh") && RB_SEL) {
+      drag = { kind: "resize", p: draft.pieces.find((p) => p.id === RB_SEL.id), moved: false };
+    } else if (t.dataset.piece) {
+      RB_SEL = { kind: "piece", id: t.dataset.piece };
+      const p = draft.pieces.find((x) => x.id === t.dataset.piece);
+      drag = { kind: "move", p, dx: at.x - p.x, dy: at.y - p.y, moved: false };
+    } else if (t.dataset.op) {
+      RB_SEL = { kind: "opening", id: t.dataset.op };
+      const o = draft.openings.find((x) => x.id === t.dataset.op);
+      drag = { kind: "slide", o, start: (o.wall === "S" || o.wall === "N" ? at.x : at.y), from: o.from, to: o.to, moved: false };
+    } else if (t.dataset.far) {
+      drag = { kind: "far", f: draft.far.find((x) => x.id === t.dataset.far), moved: false };
+    } else if (t.dataset.sun) {
+      drag = { kind: "sun", moved: false };
+    } else {
+      if (!ext && RB_SEL) { RB_SEL = null; renderEpisode(); }
+      return;
+    }
+    box.setPointerCapture(e.pointerId); e.preventDefault(); draw();
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const at = toRoom(e);
+    if (drag.kind === "move") {
+      const p = drag.p;
+      const [hw, hd] = halfExtents(p.w, p.d, p.rot || 0);
+      p.x = snap(Math.min(lim.x1 - hw, Math.max(lim.x0 + hw, at.x - drag.dx)));
+      p.y = snap(Math.min(lim.y1 - hd, Math.max(lim.y0 + hd, at.y - drag.dy)));
+    } else if (drag.kind === "resize") {
+      const p = drag.p;
+      if (p.shape === "cylinder") { p.w = p.d = snap(Math.max(0.1, 2 * Math.hypot(at.x - p.x, at.y - p.y) / Math.SQRT2)); }
+      else {
+        const x0 = p.x - p.w / 2, y1 = p.y + p.d / 2;
+        const x1 = Math.min(lim.x1, Math.max(x0 + 0.1, snap(at.x))), y0 = Math.max(lim.y0, Math.min(y1 - 0.1, snap(at.y)));
+        p.w = Math.round((x1 - x0) * 100) / 100; p.d = Math.round((y1 - y0) * 100) / 100; p.x = (x0 + x1) / 2; p.y = (y0 + y1) / 2;
+      }
+    } else if (drag.kind === "far" || drag.kind === "sun") {
+      const brg = Math.round((((Math.atan2(at.x - w / 2, at.y - d / 2) * 180) / Math.PI + 360) % 360) / 5) * 5 % 360;
+      if (drag.kind === "far") drag.f.bearing = brg; else draft.sun.az = brg;
+    } else {
+      const o = drag.o, L = wallLength(draft, o.wall), wd = drag.to - drag.from;
+      const along = o.wall === "S" || o.wall === "N" ? at.x : at.y;
+      o.from = snap(Math.min(L - 0.05 - wd, Math.max(0.05, drag.from + along - drag.start))); o.to = Math.round((o.from + wd) * 100) / 100;
+    }
+    drag.moved = true; draw();
+  });
+  const end = () => {
+    if (!drag) return;
+    const moved = drag.moved; drag = null;
+    if (moved) rbSave(draft); else renderEpisode();
+  };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+  return box;
+}
+
+const rbField = (label, input, hint) => { const l = el("label"); l.append(el("span", null, label), input); if (hint) l.title = hint; return l; };
+function rbNum(v, step, onset) {
+  const i = Object.assign(el("input"), { type: "number", step: String(step), value: String(v) });
+  i.onchange = () => { const n = Number(i.value); if (Number.isFinite(n)) onset(n); };
+  return i;
+}
+function rbSelect(opts, v, onset) {
+  const s = el("select");
+  opts.forEach((o) => s.append(new Option(Array.isArray(o) ? o[1] : o, Array.isArray(o) ? o[0] : o)));
+  s.value = v; s.onchange = () => onset(s.value);
+  return s;
+}
+function rbText(v, onset, ph) {
+  const i = Object.assign(el("input"), { type: "text", value: v || "" }); if (ph) i.placeholder = ph;
+  i.onchange = () => onset(i.value);
+  return i;
+}
+
+// The selected piece or opening, and the buttons that add one.
+function rbItemPanel(draft0) {
+  const box = el("div", "rc-rbpanel");
+  const draft = rbClone(draft0);
+  const add = el("div", "acts");
+  const mk = (label, fn) => { const b = el("button", null, label); b.onclick = fn; add.append(b); };
+  const newId = (p) => { let i = 1; while (draft.pieces.some((x) => x.id === `${p}${i}`) || draft.openings.some((x) => x.id === `${p}${i}`)) i++; return `${p}${i}`; };
+  const extD = draft.kind === "exterior";
+  mk("+ BOX", () => { const id = newId("p"); draft.pieces.push(extD ? { id, label: "new piece", shape: "box", x: draft.size.w / 2, y: draft.size.d / 2, w: 4, d: 4, z0: 0, h: 3, material: "concrete", landmark: false } : { id, label: "new piece", shape: "box", x: draft.size.w / 2, y: draft.size.d / 2, w: 0.8, d: 0.6, z0: 0, h: 0.75, material: "wood_mid", landmark: false }); RB_SEL = { kind: "piece", id }; rbSave(draft); });
+  mk("+ CYLINDER", () => { const id = newId("p"); draft.pieces.push({ id, label: "new piece", shape: "cylinder", x: draft.size.w / 2, y: draft.size.d / 2, w: 0.5, d: 0.5, z0: 0, h: 0.75, material: "wood_mid", landmark: false }); RB_SEL = { kind: "piece", id }; rbSave(draft); });
+  const freeSpot = (wall, width) => {
+    const L = wallLength(draft, wall), used = draft.openings.filter((o) => o.wall === wall).sort((a, b) => a.from - b.from);
+    for (let f = 0.3; f + width <= L - 0.1; f += 0.1) if (!used.some((o) => o.from < f + width + 0.1 && f < o.to + 0.1)) return Math.round(f * 100) / 100;
+    return null;
+  };
+  const addOpening = (kind) => {
+    const width = kind === "window" ? 1.0 : 0.9;
+    const wall = ["S", "N", "W", "E"].find((k) => freeSpot(k, width) != null);
+    if (!wall) { fail(new Error("no free wall space for another opening")); return; }
+    const id = newId(kind === "window" ? "win" : "door"), from = freeSpot(wall, width);
+    draft.openings.push({ id, kind, wall, from, to: from + width, height: kind === "window" ? 1.1 : 2.0, sill: kind === "window" ? 0.9 : 0, hinge: wall === "S" || wall === "N" ? "W" : "S", swing: "in", open: 0, label: kind === "window" ? "the window" : "the door" });
+    RB_SEL = { kind: "opening", id }; rbSave(draft);
+  };
+  const cat = el("select"); cat.title = "Drop a piece at a real size in the middle of the room, then move it";
+  cat.append(new Option("+ FROM THE LIST…", ""));
+  (extD ? [...EXTERIOR_FURNITURE, ...FURNITURE] : FURNITURE).forEach((f) => cat.append(new Option(`${f.label} · ${f.w} × ${f.d} × ${f.h} m`, f.key)));
+  cat.onchange = () => { if (!cat.value) return; const np = pieceFromCatalog(draft, cat.value, draft.size.w / 2, draft.size.d / 2); draft.pieces.push(np); RB_SEL = { kind: "piece", id: np.id }; rbSave(draft); };
+  add.append(cat);
+  if (!extD) { mk("+ DOOR", () => addOpening("door")); mk("+ WINDOW", () => addOpening("window")); }
+  const sel = RB_SEL && (RB_SEL.kind === "piece" ? draft.pieces.find((p) => p.id === RB_SEL.id) : draft.openings.find((o) => o.id === RB_SEL.id));
+  if (!sel) { box.append(el("div", "rc-covsub", "PIECES, DOORS AND WINDOWS"), el("div", "mini", "Click something on the plan to edit it; drag to move it."), add); return box; }
+  const set = (k, v) => { sel[k] = v; rbSave(draft); };
+  const f = el("div", "rc-rbfields");
+  if (RB_SEL.kind === "piece") {
+    box.append(el("div", "rc-covsub", `PIECE · ${sel.label.toUpperCase()}`));
+    f.append(
+      rbField("LABEL", rbText(sel.label, (v) => set("label", v)), "How a crew would name it; used in the camera lines"),
+      rbField("SHAPE", rbSelect([["box", "box"], ["cylinder", "cylinder"]], sel.shape, (v) => { sel.shape = v; if (v === "cylinder") sel.d = sel.w; rbSave(draft); })),
+      rbField("MATERIAL", rbSelect(MATERIAL_KEYS.map((k) => [k, k.replace(/_/g, " ")]), sel.material, (v) => set("material", v))),
+      rbField("X (E–W) m", rbNum(sel.x, 0.05, (v) => set("x", v)), "Centre, metres from the west wall"),
+      rbField(extD ? "Y (S–N) m" : "Y (FRONT–BACK) m", rbNum(sel.y, 0.05, (v) => set("y", v)), extD ? "Centre, metres north of the lot's south edge (may be outside the lot)" : "Centre, metres from the front wall"),
+      rbField(sel.shape === "cylinder" ? "DIAMETER m" : "WIDTH (E–W) m", rbNum(sel.w, 0.05, (v) => { sel.w = v; if (sel.shape === "cylinder") sel.d = v; rbSave(draft); })),
+    );
+    if (sel.shape !== "cylinder") f.append(rbField(extD ? "DEPTH (S–N) m" : "DEPTH (FRONT–BACK) m", rbNum(sel.d, 0.05, (v) => set("d", v))));
+    f.append(
+      ...(sel.shape === "cylinder" ? [] : [rbField("ROTATION °", rbNum(sel.rot || 0, 5, (v) => set("rot", v)), "Turned counter-clockwise about its centre; 0 = square to the walls")]),
+      rbField("BOTTOM m", rbNum(sel.z0, 0.05, (v) => set("z0", v)), "Height of its underside above the floor (0 = on the floor; a shelf or wall cabinet sits higher)"),
+      rbField("HEIGHT m", rbNum(sel.h, 0.05, (v) => set("h", v))),
+    );
+    const lm = el("label", "rc-check"); const cb = Object.assign(el("input"), { type: "checkbox", checked: !!sel.landmark });
+    cb.onchange = () => set("landmark", cb.checked);
+    lm.append(cb, document.createTextNode(" landmark (named in camera lines)"));
+    f.append(lm);
+    const rot = el("button", null, "TURN 90°"); rot.onclick = () => { if (sel.rot) sel.rot += 90; else [sel.w, sel.d] = [sel.d, sel.w]; rbSave(draft); };
+    const dup = el("button", null, "DUPLICATE"); dup.onclick = () => { const c = { ...sel, id: `${sel.id}_c${Date.now() % 1000}`, x: sel.x + 0.3, y: sel.y - 0.3 }; draft.pieces.push(c); RB_SEL = { kind: "piece", id: c.id }; rbSave(draft); };
+    const del = el("button", "danger", "DELETE"); del.onclick = () => { draft.pieces = draft.pieces.filter((p) => p !== sel); RB_SEL = null; rbSave(draft); };
+    box.append(f); const a2 = el("div", "acts"); if (sel.shape !== "cylinder") a2.append(rot); a2.append(dup, del); box.append(a2);
+  } else {
+    box.append(el("div", "rc-covsub", `${sel.kind.toUpperCase()} · ${sel.label.toUpperCase()}`));
+    const ends = sel.wall === "S" || sel.wall === "N" ? [["W", "west end"], ["E", "east end"]] : [["S", "front end"], ["N", "back end"]];
+    f.append(
+      rbField("LABEL", rbText(sel.label, (v) => set("label", v))),
+      rbField("KIND", rbSelect(["door", "window", "opening"], sel.kind, (v) => { sel.kind = v; if (v === "window" && !sel.sill) sel.sill = 0.9; if (v !== "window") sel.sill = 0; rbSave(draft); })),
+      rbField("WALL", rbSelect(["S", "N", "W", "E"].map((k) => [k, `${k} · ${draft.walls[k]}`]), sel.wall, (v) => { sel.wall = v; sel.hinge = null; rbSave(draft); })),
+      rbField("FROM m", rbNum(sel.from, 0.05, (v) => set("from", v)), sel.wall === "S" || sel.wall === "N" ? "Metres from the west end of the wall" : "Metres from the front end of the wall"),
+      rbField("TO m", rbNum(sel.to, 0.05, (v) => set("to", v))),
+      rbField("HEIGHT m", rbNum(sel.height, 0.05, (v) => set("height", v))),
+    );
+    if (sel.kind === "window") f.append(rbField("SILL m", rbNum(sel.sill, 0.05, (v) => set("sill", v))));
+    if (sel.kind === "door") f.append(
+      rbField("HINGE", rbSelect(ends, sel.hinge, (v) => set("hinge", v))),
+      rbField("SWING", rbSelect([["in", "into this room"], ["out", "out of it"]], sel.swing, (v) => set("swing", v))),
+      rbField("OPEN °", rbNum(sel.open, 5, (v) => set("open", v)), "0 = shut; 90 = wide open. Coverage can still open or shut it per scene."),
+    );
+    box.append(f);
+    const a2 = el("div", "acts");
+    if (sel.kind === "door") {
+      const fh = el("button", null, "FLIP HINGE"); fh.onclick = () => set("hinge", ends.find((x) => x[0] !== sel.hinge)[0]);
+      const fs = el("button", null, "FLIP SWING"); fs.onclick = () => set("swing", sel.swing === "in" ? "out" : "in");
+      a2.append(fh, fs);
+    }
+    const del = el("button", "danger", "DELETE"); del.onclick = () => { draft.openings = draft.openings.filter((o) => o !== sel); RB_SEL = null; rbSave(draft); };
+    a2.append(del); box.append(a2);
+  }
+  const mine = scaleFlags(draft).filter((x) => x.id === sel.id);
+  mine.forEach((x) => box.append(el("div", "mini warn", `⚠ ${x.text}`)));
+  box.append(add);
+  return box;
+}
+
+// The room itself: size, wall names, materials, light; plus the layout note,
+// what was guessed and every size warning.
+function rbRoomPanel(draft0, editable, info) {
+  const box = el("div", "rc-rbpanel");
+  const draft = rbClone(draft0);
+  const ext = draft.kind === "exterior";
+  box.append(el("div", "rc-covsub", ext ? "THE LOT" : "THE ROOM"));
+  if (editable) {
+    // Switch to an open space (or to another one) from inside the builder; the pieces on the plan are replaced.
+    const sw = el("select"); sw.title = "Replace this draft with a street, harbour quay, ship deck or rooftop to correct on the plan";
+    sw.append(new Option(ext ? "↻ START A DIFFERENT OUTDOOR SPACE…" : "↻ MAKE THIS AN OUTDOOR SPACE (street, harbour, deck, roof)…", ""));
+    for (const [k, t] of Object.entries(EXTERIOR_TEMPLATES)) sw.append(new Option(t.label, k));
+    sw.onchange = () => {
+      const t = EXTERIOR_TEMPLATES[sw.value]; if (!t) return;
+      if ((draft.pieces.length || draft.openings.length) && !confirm("Replace the pieces and doors on the plan with this starting point? UNDO (⌘Z) steps back.")) { sw.value = ""; return; }
+      const nd = rbClone(t.draft); if (draft.name && draft.name !== "New location") nd.name = draft.name;
+      flashNote(`${t.label}: the plan now shows this starting point. Not saved yet: move the pieces, then press SAVE LOCATION. UNDO steps back.`);
+      rbSave(nd);
+    };
+    box.append(sw);
+    const set = (fn) => { fn(); rbSave(draft); };
+    const resize = (size) => { if (RB_STRETCH) rbSave(rescaleDraft(draft, size)); else set(() => { draft.size.w = size.w; draft.size.d = size.d; }); };
+    const f = el("div", "rc-rbfields");
+    const matOpts = MATERIAL_KEYS.map((k) => [k, k.replace(/_/g, " ")]);
+    f.append(
+      rbField("NAME", rbText(draft.name, (v) => set(() => { draft.name = v; }))),
+      rbField("WIDTH (W–E) m", rbNum(draft.size.w, ext ? 1 : 0.1, (v) => resize({ w: v, d: draft.size.d })), "The real width, if the plan wasn't to scale"),
+      rbField(ext ? "DEPTH (S–N) m" : "DEPTH (FRONT–BACK) m", rbNum(draft.size.d, ext ? 1 : 0.1, (v) => resize({ w: draft.size.w, d: v })), "The real depth, if the plan wasn't to scale"),
+    );
+    if (ext) {
+      f.append(
+        rbField("HIGHEST CAMERA m", rbNum(draft.size.h, 1, (v) => set(() => { draft.size.h = v; })), "How high a camera may go (a drone or a crane view)"),
+        rbField("ELEVATION m", rbNum(draft.elevation, 1, (v) => set(() => { draft.elevation = v; })), "How far the lot sits above the ground or water around it (a ship deck ~8, a rooftop = its height)"),
+        rbField("LOT GROUND", rbSelect(matOpts, draft.floor, (v) => set(() => { draft.floor = v; }))),
+        rbField("LIGHT", rbSelect([["day", "day"], ["dawn", "dawn (low warm sun)"], ["dusk", "dusk (low red sun)"], ["overcast", "overcast (soft, even)"], ["night", "night"]], draft.lighting, (v) => set(() => { draft.lighting = v; }))),
+        rbField("SUN COMPASS °", rbNum(draft.sun.az, 5, (v) => set(() => { draft.sun.az = v; })), "Which way the sun is: 0 north, 90 east, 180 south, 270 west (or drag the sun on the plan)"),
+        rbField("SUN HEIGHT °", rbNum(draft.sun.el, 5, (v) => set(() => { draft.sun.el = v; })), "Degrees above the horizon: 5 = low, 45 = mid, 80 = overhead"),
+      );
+      ["N", "E", "S", "W"].forEach((k) => f.append(rbField(`BEYOND ${k}`, rbSelect(matOpts, draft.beyond[k], (v) => set(() => { draft.beyond[k] = v; })), `The ground out to the horizon past the ${k} edge (water, asphalt, grass…)`)));
+    } else f.append(
+      rbField("CEILING m", rbNum(draft.size.h, 0.05, (v) => set(() => { draft.size.h = v; }))),
+      rbField("FLOOR", rbSelect(MATERIAL_KEYS.map((k) => [k, k.replace(/_/g, " ")]), draft.floor, (v) => set(() => { draft.floor = v; }))),
+      rbField("WALLS", rbSelect(MATERIAL_KEYS.map((k) => [k, k.replace(/_/g, " ")]), draft.wall, (v) => set(() => { draft.wall = v; }))),
+      rbField("LIGHT", rbSelect([["interior", "interior (lamps)"], ["day", "day (sun through windows)"], ["dawn", "dawn (low warm sun)"], ["dusk", "dusk (low red sun)"], ["overcast", "overcast (soft, even)"], ["night", "night"]], draft.lighting, (v) => set(() => { draft.lighting = v; }))),
+    );
+    if (!ext) ["S", "N", "W", "E"].forEach((k) => f.append(rbField(`OUTSIDE ${k} m`, rbNum(draft.outside[k], 0.5, (v) => set(() => { draft.outside[k] = v; })), `Metres of walkable ground beyond the ${draft.walls[k]} (an alley, yard or street) so a character can start outside the door. 0 = sealed.`)));
+    if (!ext) f.append(rbField("OUTSIDE GROUND", rbSelect(["stone", "concrete", "asphalt", "grass", "sand", "wood_mid", "tile_dark", "water"].map((k) => [k, k.replace(/_/g, " ")]), draft.ground, (v) => set(() => { draft.ground = v; }))));
+    const cl = el("label", "rc-check"); const cb = Object.assign(el("input"), { type: "checkbox", checked: draft.ceiling });
+    cb.onchange = () => set(() => { draft.ceiling = cb.checked; });
+    cl.append(cb, document.createTextNode(" ceiling"));
+    if (!ext) f.append(cl);
+    const st = el("label", "rc-check"); const sc = Object.assign(el("input"), { type: "checkbox", checked: RB_STRETCH });
+    sc.onchange = () => { RB_STRETCH = sc.checked; };
+    st.title = "On: changing the width or depth moves everything in proportion (furniture keeps its size), as when the plan wasn't drawn to scale. Off: only the walls move.";
+    st.append(sc, document.createTextNode(" stretch the layout with the size"));
+    f.append(st);
+    box.append(f);
+    const wf = el("div", "rc-rbfields walls");
+    for (const k of ["S", "N", "W", "E"]) wf.append(rbField(ext ? `${k} EDGE (WHAT LIES THAT WAY)` : `${k} WALL ${k === "S" ? "(FRONT, BOTTOM OF THE PLAN)" : k === "N" ? "(BACK)" : ""}`, rbText(draft.walls[k], (v) => set(() => { draft.walls[k] = v; })), "How the crew names this wall; the camera lines use it"));
+    box.append(wf);
+    if (ext) box.append(rbFarPanel(draft, set));
+    const ln = el("textarea"); ln.rows = 3; ln.value = draft.layoutNote || ""; ln.placeholder = "Layout note: where everything is and which way it faces.";
+    ln.onchange = () => set(() => { draft.layoutNote = ln.value; });
+    box.append(rbField("LAYOUT NOTE", ln));
+  } else {
+    box.append(el("div", null, ext ? `${draft.name} · ${draft.size.w} × ${draft.size.d} m lot · ${draft.lighting} · sun ${draft.sun.az}° / ${draft.sun.el}° · ${draft.far.length} far landmark${draft.far.length === 1 ? "" : "s"}` : `${draft.name} · ${draft.size.w} × ${draft.size.d} m, ceiling ${draft.size.h} m · ${draft.lighting}`));
+    ["S", "N", "W", "E"].forEach((k) => box.append(el("div", "mini", `${k}: ${draft.walls[k]}`)));
+    if (draft.layoutNote) box.append(el("div", "mini", draft.layoutNote));
+  }
+  if (draft.scaleBasis) box.append(el("div", "mini", `Scale from: ${draft.scaleBasis}`));
+  if ((draft.assumptions || []).length) { box.append(el("div", "rc-covsub", "GUESSED")); draft.assumptions.forEach((a) => box.append(el("div", "mini", `· ${a}`))); }
+  const fl = scaleFlags(draft);
+  if (fl.length) { box.append(el("div", "rc-covsub", `SIZE CHECK · ${fl.length}`)); fl.forEach((x) => box.append(el("div", "mini warn", `⚠ ${x.text}`))); }
+  if (info && (info.fixes || []).length) { box.append(el("div", "rc-covsub", "CLEANED UP")); info.fixes.forEach((x) => box.append(el("div", "mini", `· ${x}`))); }
+  return box;
+}
+
+// Far landmarks of an exterior: label, compass bearing, distance, size, material.
+function rbFarPanel(draft, set) {
+  const box = el("div", "rc-rbfar");
+  box.append(el("div", "rc-covsub", `FAR LANDMARKS · ${draft.far.length}`));
+  if (!draft.far.length) box.append(el("div", "mini", "None yet: a lighthouse, a skyline, a mountain, a bridge. They are the only way a shot can say 'facing the lighthouse'."));
+  const matOpts = MATERIAL_KEYS.map((k) => [k, k.replace(/_/g, " ")]);
+  draft.far.forEach((f) => {
+    const row = el("div", "rc-rbfields");
+    row.append(
+      rbField("LABEL", rbText(f.label, (v) => set(() => { f.label = v; }))),
+      rbField("BEARING °", rbNum(f.bearing, 5, (v) => set(() => { f.bearing = v; })), "Compass degrees from the middle of the lot: 0 north, 90 east, 180 south, 270 west (or drag its mark on the plan)"),
+      rbField("DISTANCE m", rbNum(f.dist, 50, (v) => set(() => { f.dist = v; }))),
+      rbField("WIDTH m", rbNum(f.w, 5, (v) => set(() => { f.w = v; })), "How wide it looks from the lot"),
+      rbField("HEIGHT m", rbNum(f.h, 5, (v) => set(() => { f.h = v; }))),
+      rbField("MATERIAL", rbSelect(matOpts, f.material, (v) => set(() => { f.material = v; }))),
+    );
+    const del = el("button", "danger", "DELETE"); del.onclick = () => set(() => { draft.far = draft.far.filter((x) => x !== f); });
+    row.append(del); box.append(row);
+  });
+  const add = el("button", null, "+ FAR LANDMARK");
+  add.onclick = () => set(() => { let i = 1; while (draft.far.some((x) => x.id === `far${i}`)) i++; draft.far.push({ id: `far${i}`, label: "far landmark", bearing: 0, dist: 500, w: 50, h: 30, material: "concrete" }); });
+  box.append(add);
+  return box;
+}
+
+// Floor plan, reference photos (location cards), the creator's note.
+function rbSourcesPanel(s) {
+  const box = el("div", "rc-rbpanel");
+  box.append(el("div", "rc-covsub", "SOURCES"));
+  const plan = el("div", "rc-rbplanimg");
+  if (s.sources.plan) { const im = el("img"); im.src = mediaURL(s.sources.plan, 480); im.title = "Open full size"; im.onclick = () => window.open(mediaURL(s.sources.plan), "_blank"); plan.append(im); }
+  const file = Object.assign(el("input"), { type: "file", accept: "image/*" }); file.hidden = true;
+  const up = el("button", null, s.sources.plan ? "REPLACE FLOOR PLAN" : "+ FLOOR PLAN");
+  up.title = "A sketch or a photo of the plan, seen from above. Dimensions written on it help.";
+  up.onclick = () => file.click();
+  file.onchange = async () => {
+    const f = file.files[0]; if (!f) return;
+    up.disabled = true; up.textContent = "UPLOADING…";
+    try {
+      const q = `dir=${encodeURIComponent(EP.dir)}&key=${encodeURIComponent(s.key)}&filename=${encodeURIComponent(f.name)}`;
+      const res = await fetch(`/api/episode/rooms/plan?${q}`, { method: "POST", headers: { "content-type": "application/octet-stream", "x-rcs-ui": "1" }, body: f });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `upload failed (${res.status})`);
+      await reloadEpisode();
+    } catch (e) { fail(e); up.disabled = false; }
+  };
+  const acts = el("div", "acts"); acts.append(up, file);
+  if (s.sources.plan) { const rm = el("button", null, "REMOVE"); rm.onclick = async () => { try { await post("/api/episode/rooms/sources", { dir: EP.dir, key: s.key, plan: null }); await reloadEpisode(); } catch (e) { fail(e); } }; acts.append(rm); }
+  box.append(el("div", "mini", "FLOOR PLAN"), plan, acts);
+  // Reference photos: every location card image; this location's card first.
+  const card = s.assetId && (EP.assets || []).find((a) => a.id === s.assetId);
+  const locs = (EP.assets || []).filter((a) => a.type === "location" && a.path);
+  locs.sort((a, b) => (card && a.name === card.name ? 0 : 1) - (card && b.name === card.name ? 0 : 1) || a.name.localeCompare(b.name));
+  const picked = new Set(s.sources.images || []);
+  box.append(el("div", "mini", `REFERENCE PHOTOS · ${picked.size} PICKED (UP TO 8)`));
+  const grid = el("div", "rc-rbrefs");
+  locs.forEach((a) => {
+    const f = el("figure", picked.has(a.id) ? "on" : null);
+    const im = el("img"); im.src = mediaURL(a.path, 240); f.append(im, el("figcaption", null, `${a.name}${a.angle ? ` · ${a.angle}` : ""}`));
+    f.title = picked.has(a.id) ? "Sent to Claude — click to leave it out" : "Click to send this photo to Claude";
+    f.onclick = async () => {
+      const next = picked.has(a.id) ? [...picked].filter((x) => x !== a.id) : [...picked, a.id];
+      try { await post("/api/episode/rooms/sources", { dir: EP.dir, key: s.key, images: next }); await reloadEpisode(); } catch (e) { fail(e); }
+    };
+    grid.append(f);
+  });
+  if (!locs.length) grid.append(el("div", "mini", "No location cards with images in the Vault."));
+  box.append(grid);
+  const ks = s.sources.size || {};
+  const kf = el("div", "rc-rbfields");
+  const saveSize = async (patch) => {
+    const n = { ...ks, ...patch };
+    try { await post("/api/episode/rooms/sources", { dir: EP.dir, key: s.key, size: n.w && n.d ? n : null }); await reloadEpisode(); } catch (e) { fail(e); }
+  };
+  const kn = (k, ph) => { const i = Object.assign(el("input"), { type: "number", step: "0.1", placeholder: ph, value: ks[k] || "" }); i.onchange = () => saveSize({ [k]: Number(i.value) || undefined }); return i; };
+  kf.append(rbField("KNOWN WIDTH (E–W) m", kn("w", "e.g. 5"), "If you know the real size (the plan may not be to scale), every draft is rescaled to it"), rbField("KNOWN DEPTH m", kn("d", "e.g. 8")), rbField("CEILING m (optional)", kn("h", "")));
+  box.append(el("div", "mini", "KNOWN ROOM SIZE · only if the plan isn't to scale (width and depth together)"), kf);
+  const note = el("textarea"); note.rows = 2; note.value = s.sources.note || "";
+  note.placeholder = "Anything the plan doesn't say: which side is the street, ceiling height, what's changed since the photos…";
+  note.onchange = async () => { try { await post("/api/episode/rooms/sources", { dir: EP.dir, key: s.key, note: note.value }); await reloadEpisode(); } catch (e) { fail(e); } };
+  box.append(rbField("NOTE FOR CLAUDE", note));
+  return box;
+}
+
+function rbClaudePanel(s) {
+  const box = el("div", "rc-rbpanel rc-covchat");
+  box.append(el("div", "rc-covsub", s.draft ? "ASK CLAUDE TO CHANGE IT" : "DRAFT IT"));
+  if ((s.turns || []).length) { const log = el("div", "log"); s.turns.slice(-6).forEach((t) => log.append(el("div", t.role === "claude" ? "t c" : "t y", t.text))); box.append(log); }
+  const ta = el("textarea"); ta.rows = 2;
+  ta.placeholder = s.draft ? "e.g. The fireplace is on the west wall, nearer the back. The bed is a single." : "(optional) anything to tell Claude for the first draft";
+  const row = el("div", "acts");
+  const send = el("button", "primary", s.draft ? "ASK CLAUDE" : "DRAFT WITH CLAUDE");
+  const why = el("div", "mini");
+  row.append(send);
+  box.append(ta, row, why);
+  const nImg = (s.sources.plan ? 1 : 0) + (s.sources.images || []).length;
+  llmInfo().then((L) => {
+    if (!L.ready) { send.disabled = true; why.textContent = `${L.reason || "Claude isn't connected."} The free route below works without it.`; return; }
+    const sel = llmModelSelect("room");
+    [...sel.options].forEach((o) => { o.textContent = o.textContent.replace(/a scene\)$/, "a draft)"); });
+    row.prepend(sel);
+    const price = () => {
+      const m = L.models.find((x) => x.id === sel.value) || L.models[0];
+      const est = llmEstimate(m, "room") + (nImg * 800 * m.inPerM) / 1e6;
+      send.textContent = `${s.draft ? "ASK CLAUDE" : "DRAFT WITH CLAUDE"} · ~$${est.toFixed(2)}`;
+    };
+    sel.addEventListener("change", price); price();
+    why.textContent = `Sends ${nImg} image${nImg === 1 ? "" : "s"}${s.draft ? " and the current draft" : ""}. The answer is a proposal on the plan; nothing is saved until you SAVE. Charged to the episode ledger.`;
+  }).catch(fail);
+  send.onclick = async () => {
+    if (s.draft && !ta.value.trim()) { ta.focus(); return; }
+    send.disabled = true; const label = send.textContent; send.textContent = "CLAUDE IS DRAFTING…";
+    try {
+      const sel = row.querySelector("select");
+      if (s.proposal) await post("/api/episode/rooms/proposal", { dir: EP.dir, key: s.key, action: "discard" });
+      await post("/api/episode/claude/room", { dir: EP.dir, key: s.key, message: ta.value, llm: sel ? sel.value : undefined });
+      await refreshShellVersions();
+      await reloadEpisode();
+    } catch (e) { send.disabled = false; send.textContent = label; fail(e); }
+  };
+  // Free route: the same brief, run in your own chat; paste its answer back.
+  const fr = el("details", "rc-rbfree");
+  fr.append(el("summary", null, "FREE ROUTE · YOUR OWN CLAUDE OR CHATGPT CHAT"));
+  const steps = el("div", "mini", "1 · COPY PROMPT (it includes what you typed above). 2 · In a new chat, attach the images listed, in that order, and paste the prompt. 3 · Paste the whole answer below → USE PASTED ANSWER.");
+  const cp = el("button", null, "COPY PROMPT");
+  const list = el("div", "mini");
+  cp.onclick = async () => {
+    try {
+      const r = await post("/api/episode/rooms/prompt", { dir: EP.dir, key: s.key, message: ta.value });
+      await navigator.clipboard.writeText(r.text);
+      list.innerHTML = "";
+      list.append(el("div", null, `Copied. Attach ${r.images.length} image${r.images.length === 1 ? "" : "s"} in this order:`));
+      r.images.forEach((p, i) => { const a = el("a", null, `${i + 1} · ${p.split("/").pop()}`); a.href = mediaURL(p); a.target = "_blank"; list.append(el("div", null, "").appendChild(a).parentNode); });
+    } catch (e) { fail(e); }
+  };
+  const paste = el("textarea"); paste.rows = 3; paste.placeholder = "Paste the chat's answer (the JSON) here";
+  const use = el("button", null, "USE PASTED ANSWER");
+  use.onclick = async () => {
+    if (!paste.value.trim()) { paste.focus(); return; }
+    try {
+      if (s.proposal) await post("/api/episode/rooms/proposal", { dir: EP.dir, key: s.key, action: "discard" });
+      await post("/api/episode/rooms/paste", { dir: EP.dir, key: s.key, text: paste.value, message: ta.value });
+      await reloadEpisode();
+    } catch (e) { fail(e); }
+  };
+  const a2 = el("div", "acts"); a2.append(cp);
+  const a3 = el("div", "acts"); a3.append(use);
+  fr.append(steps, a2, list, paste, a3);
+  box.append(fr);
+  return box;
+}
+
+function rbProposalPanel(p) {
+  const box = el("div", "rc-rbpanel prop");
+  box.append(el("div", "rc-covsub", p.pasted ? "PROPOSAL · PASTED (FREE)" : `PROPOSAL · $${(p.usd || 0).toFixed(3)} · ${p.model || ""}`));
+  if (p.reply) box.append(el("div", null, p.reply));
+  (p.notes || []).forEach((n) => box.append(el("div", "mini warn", n)));
+  box.append(el("div", "mini", `${p.draft.size.w} × ${p.draft.size.d} m${p.draft.kind === "exterior" ? ` lot, ${p.draft.far.length} far landmarks, sun ${p.draft.sun.az}°` : `, ceiling ${p.draft.size.h} m · ${p.draft.openings.length} doors/windows`} · ${p.draft.pieces.length} pieces · ${(p.flags || []).length} size warning${(p.flags || []).length === 1 ? "" : "s"}`));
+  const acts = el("div", "acts");
+  const ok = el("button", "primary", "ACCEPT & BUILD");
+  ok.title = "Use this draft, save it as the location and go on to the camera set-ups";
+  ok.onclick = () => rbBuild(rbSession());
+  const only = el("button", null, "ACCEPT ONLY");
+  only.title = "Make it the working draft to keep editing (UNDO steps back); nothing is saved yet";
+  only.onclick = async () => { try { await post("/api/episode/rooms/proposal", { dir: EP.dir, key: ROOM_BUILDER.key, action: "accept" }); flashNote("Accepted as the draft on the plan. Not saved yet."); await reloadEpisode(); } catch (e) { fail(e); } };
+  const no = el("button", null, "DISCARD");
+  no.onclick = async () => { try { await post("/api/episode/rooms/proposal", { dir: EP.dir, key: ROOM_BUILDER.key, action: "discard" }); await reloadEpisode(); } catch (e) { fail(e); } };
+  acts.append(ok, only, no);
+  box.append(acts);
+  return box;
+}
+
+// The latest room check beside the references: a view from each wall and the
+// top-down plan, each with the landmarks Blender measured in frame, left to right.
+function rbChecksPanel(s, draft) {
+  const box = el("div", "rc-rbpanel");
+  const last = (s.checks || []).slice(-1)[0];
+  box.append(el("div", "rc-covsub", last ? `ROOM CHECK · ${last.version}${last.which === "proposal" ? " · OF THE PROPOSAL" : ""}` : "ROOM CHECK"));
+  if (!last) { box.append(el("div", "mini", "ROOM CHECK renders a view from each wall and a top-down plan in Blender (free, local), to compare with the photos.")); return box; }
+  const stale = !draft || last.sig !== JSON.stringify(draft);
+  if (stale) box.append(el("div", "mini warn", "OUT OF DATE · the draft changed since this check; run ROOM CHECK again."));
+  const refs = [s.sources.plan, ...(s.sources.images || []).map((id) => ((EP.assets || []).find((a) => a.id === id) || {}).path)].filter(Boolean);
+  if (refs.length) {
+    const strip = el("div", "rc-rbrefstrip");
+    refs.forEach((p) => { const im = el("img"); im.src = mediaURL(p, 240); im.onclick = () => window.open(mediaURL(p), "_blank"); strip.append(im); });
+    box.append(el("div", "mini", "COMPARE WITH"), strip);
+  }
+  const g = el("div", "rc-rbchecks" + (stale ? " stale" : ""));
+  last.views.forEach((v) => {
+    const f = el("figure");
+    const im = el("img"); im.src = mediaURL(v.file, 640); im.onclick = () => window.open(mediaURL(v.file), "_blank");
+    f.append(im, el("figcaption", null, v.name));
+    if (v.id !== "top") f.append(el("div", "mini", v.sees.length ? `in frame, left → right: ${v.sees.join(", ")}` : "no landmarks in frame"));
+    g.append(f);
+  });
+  box.append(g);
   return box;
 }

@@ -1,6 +1,7 @@
 """Red Clover Coverage Generator — the Blender half.
 
-Run headless by server/coverage.js:
+Run headless by server/coverage.js (coverage renders, and the location builder's room
+check: a camera with `ortho` is an orthographic top-down view rendered without the ceiling):
   Blender --background --factory-startup --python coverage.py -- --job <job.json>
 
 The job says everything: the room (rcs-room/1 JSON: boxes, cylinders, a hinge,
@@ -84,6 +85,8 @@ for spec in ROOM.get("objects", []):
         x0, x1, y0, y1, z0, z1 = spec["b"]
         bpy.ops.mesh.primitive_cube_add(location=((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2))
         o = bpy.context.active_object; o.scale = ((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2)
+        if spec.get("rot") and spec.get("fp"):  # a turned piece: b is its bounding box, fp the real footprint
+            o.scale = (spec["fp"][0] / 2, spec["fp"][1] / 2, (z1 - z0) / 2); o.rotation_euler[2] = math.radians(spec["rot"])
     elif "c" in spec:
         x, y, z0, z1, r = spec["c"]
         bpy.ops.mesh.primitive_cylinder_add(vertices=spec.get("verts", 16), radius=r, depth=z1 - z0, location=(x, y, (z0 + z1) / 2))
@@ -198,10 +201,14 @@ scene.view_settings.view_transform = "AgX"; scene.view_settings.exposure = 1.0
 r.image_settings.file_format = "PNG"
 
 W_, D_ = ROOM["size"]["w"], ROOM["size"]["d"]
+BD = ROOM.get("bounds") or {"x0": 0, "x1": W_, "y0": 0, "y1": D_}  # the room, plus any outside ground
 
 
-def make_cam(name, pos, tgt, lens):
+def make_cam(name, pos, tgt, lens, ortho=None):
     cd = bpy.data.cameras.new(name); cd.sensor_width = 36; cd.clip_start = 0.05; cd.lens = lens
+    cd.clip_end = float(ROOM.get("clipEnd", 100))  # an open exterior needs its far landmarks and horizon in range
+    if ortho:  # the location builder's top-down plan view
+        cd.type = "ORTHO"; cd.ortho_scale = float(ortho); cd.clip_end = 200
     c = bpy.data.objects.new(name, cd); CAMS.objects.link(c)
     c.location = pos; c.rotation_euler = (Vector(tgt) - Vector(pos)).to_track_quat("-Z", "Y").to_euler()
     return c
@@ -215,11 +222,12 @@ def pull_back(pos, tgt):
         d = Vector((0, 1, 0))
     d.normalize()
     room_t = []  # distance to each wall plane going backwards (-d)
-    if d.x > 1e-6: room_t.append((p.x - 0.3) / d.x)
-    if d.x < -1e-6: room_t.append((W_ - 0.3 - p.x) / -d.x)
-    if d.y > 1e-6: room_t.append((p.y - 0.3) / d.y)
-    if d.y < -1e-6: room_t.append((D_ - 0.3 - p.y) / -d.y)
+    if d.x > 1e-6: room_t.append((p.x - BD["x0"] - 0.3) / d.x)
+    if d.x < -1e-6: room_t.append((BD["x1"] - 0.3 - p.x) / -d.x)
+    if d.y > 1e-6: room_t.append((p.y - BD["y0"] - 0.3) / d.y)
+    if d.y < -1e-6: room_t.append((BD["y1"] - 0.3 - p.y) / -d.y)
     back = max(0.0, min(room_t) if room_t else 0.0)
+    back = min(back, float(ROOM.get("maxPullBack", back)))  # a big lot: the wide map stays near the camera
     z = min(max(p.z + 0.25, 1.1), ROOM["size"]["h"] - 0.35)
     # Stop short of furniture behind the camera too (a camera inside a bed or a
     # chimney renders a slab or a black wedge). People don't count: the wide is
@@ -302,10 +310,18 @@ def measure(cam, people_visible):
     return seen
 
 
-def render(cam, path, people):
+CEILING = [OBJ[x["name"]] for x in ROOM.get("objects", []) if x.get("ceiling") and x["name"] in OBJ]
+
+
+def render(cam, path, people, no_ceiling=False):
     PROX.hide_render = not people
+    hidden = [o for o in CEILING if not o.hide_render] if no_ceiling else []
+    for o in hidden:
+        o.hide_render = True
     scene.camera = cam; r.filepath = path
     bpy.ops.render.render(write_still=True)
+    for o in hidden:
+        o.hide_render = False
 
 
 results = []
@@ -313,14 +329,14 @@ only = set(JOB.get("only") or [])
 say("START", len(SETUPS))
 for s in SETUPS:
     sid = s["id"]
-    cam = make_cam("CAM_" + sid, s["pos"], s["target"], s["lens"])
+    cam = make_cam("CAM_" + sid, s["pos"], s["target"], s["lens"], s.get("ortho"))
     if only and sid not in only:
         continue
     res = {"id": sid, "files": {}, "camera": {"pos": s["pos"], "target": s["target"], "lens": s["lens"]}}
     if "layout" in KINDS:
         f = f"{sid}_layout.png"; render(cam, os.path.join(OUT, f), True); res["files"]["layout"] = f; say("RENDERED", sid, "layout")
     if "empty" in KINDS:
-        f = f"{sid}_empty.png"; render(cam, os.path.join(OUT, f), False); res["files"]["empty"] = f; say("RENDERED", sid, "empty")
+        f = f"{sid}_empty.png"; render(cam, os.path.join(OUT, f), False, bool(s.get("ortho"))); res["files"]["empty"] = f; say("RENDERED", sid, "empty")
     res["frame"] = measure(cam, True)
     if "wide" in KINDS:
         wp, wt, wl, back = pull_back(s["pos"], s["target"])

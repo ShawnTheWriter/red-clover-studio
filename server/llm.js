@@ -532,7 +532,7 @@ Cameras ("setups"): id, name, x, y, z (camera position), aim_x, aim_y, aim_z (th
 Rules:
 - Change only what the creator asks for, plus what it forces (if a person moves, cameras that frame them may need to follow; say so).
 - Keep all cameras on one side of the 180° line through the first two people's heads unless the creator asks to cross it (side: 1 or -1 as given; flip it only when asked).
-- Keep cameras inside the room, at least 0.25 m from walls, never inside furniture at their height, and at least 0.3 m from any head.
+- Keep cameras inside the room (or, when the room has an outside area, inside the room or that outside ground), at least 0.25 m from walls, never inside furniture at their height, and at least 0.3 m from any head.
 - A tighter shot: move closer or use a longer lens; say which you chose. Over-the-shoulder: behind and beside the near person's head, aimed at the far face.
 - reply: 1–4 plain sentences on what you changed and why. notes: anything you couldn't do, doubts, or a question back.
 - expect: for every camera you added or changed, who must be visible in its frame (in_frame, person keys) and who is in the near foreground (foreground, person keys; e.g. the shoulder in an over-the-shoulder). The app renders your cameras in Blender and checks these against what the frame really shows, so only claim what your numbers produce.
@@ -577,7 +577,7 @@ export async function rearrangeCoverage(dir, { shotId, message, room, poses, wit
   const chat = ((ep.claude || {}).coverage || {})[shotId] || { turns: [] };
   const brief = {
     shot: { code: `${shot.sceneNum}${shot.shotCode}`, label: shot.label || "", action: shot.action || "", format: ep.fmt || "9:16" },
-    room: { name: room.name, size: room.size, walls: room.walls || {}, pieces, landmarks: (room.landmarks || []).map((l) => l.name), state_overrides: ovr },
+    room: { name: room.name, kind: room.kind || "interior", size: room.size, ...(room.kind === "exterior" ? { sun: room.sun, far_landmarks: room.far, beyond_the_lot: room.horizon, compass: "+y is north, +x east; headings are compass bearings" } : {}), outside_area: room.bounds || null, walls: room.walls || {}, pieces, landmarks: (room.landmarks || []).map((l) => l.name), state_overrides: ovr },
     poses: Object.fromEntries(Object.entries(poses).filter(([k]) => !k.startsWith("_")).map(([k, p]) => [k, { label: p.label, head_height: p.joints.head[2] }])),
     side: cov.side || 1,
     marks: (cov.marks || []).map((m) => ({ key: m.key, name: m.name, x: m.x, y: m.y, pose: m.pose, face_toward: m.face && typeof m.face === "object" ? m.face.toward : null, face_deg: m.face && typeof m.face === "object" ? null : m.face, look: m.look || null })),
@@ -608,4 +608,101 @@ export async function rearrangeCoverage(dir, { shotId, message, room, poses, wit
   const r = await charged(dir, `coverage chat ${shot.sceneNum}${shot.shotCode}`, llm, () =>
     callClaude(llm, { system: COVERAGE_SYSTEM, content, schema: COVERAGE_SCHEMA(poseKeys), effort: "medium" }), shotId);
   return { data: r.data, usd: r.usd, model: r.model, turns: chat.turns, lastExpect: chat.lastExpect || null };
+}
+
+// ---------- Location builder (step L1): draft a room from a floor plan + photos ----------
+// Claude reads the floor plan (sketch or photo, overhead) and the location's
+// reference images and writes a room DRAFT (shared/rooms.js): size, the four
+// walls, doors and windows in a wall, furniture as boxes and cylinders, a
+// layout note and what it had to guess. The app cleans it and shows it as a
+// PROPOSAL on the plan; the creator corrects it there. The same brief is the
+// free route's prompt (copied into the creator's own chat).
+export const ROOM_SYSTEM = `You are a production designer and previz artist. From a floor plan and reference photos of one location, you write a simple 3D blockout of it as JSON, at true real-world scale, for camera planning (Blender renders it as grey boxes). The look comes later from the photos; what matters is size, position and orientation.
+
+Coordinates: metres. The room is a rectangle w (west → east, x) by d (front/south wall → back/north wall, y), ceiling h. x = 0 is the inside face of the west wall, y = 0 the inside face of the front (south) wall, z = 0 the floor. Choose which side of the plan is "front" (south, the bottom of the plan) and say so in scaleBasis; by default the bottom of the floor plan is the front wall.
+
+walls: a short recognisable name for each wall, with what's on it: S (front), N (back), W, E — e.g. "the window wall (two sash windows)".
+openings: doors, windows and plain openings IN a wall. wall = S, N, W or E. from/to = where it starts and ends along that wall, in metres: along x for S and N walls, along y for W and E walls. height (doors usually 2.0 m), sill (windows only; usually 0.8–1.0 m; 0 for doors). Doors (windows and openings fill these too; they're ignored): hinge = the end of the doorway the hinges are on (W or E for an S/N wall; S or N for a W/E wall): on a plan it is the jamb the drawn leaf stays attached to and the centre of its swing arc, not where the leaf's free edge points, swing = in (into this room) or out, open = 0 shut … 90 wide open as in the photos. label = how a crew would name it ("the front door", "the kitchen window").
+pieces: furniture and fixtures as axis-aligned boxes (x, y = the centre of the footprint; w along x, d along y; rot = degrees the piece is turned counter-clockwise about its centre, 0 when square to the walls, e.g. 45 for a bed set diagonally; z0 = bottom above the floor, usually 0; h = height) or cylinders (shape cylinder, w = diameter). Real sizes: a door ~0.9 × 2.0 m, a double bed 1.4–1.6 × 2.0 m and ~0.5 m high, a dining table 0.75 m high, a chair seat 0.45 m (box height ~0.9 with the back), a sofa ~0.9 m deep and 0.8 m high, a kitchen counter 0.9 m high and 0.6 m deep, a wardrobe ~2 m high. Things on a wall (shelves, a TV, a mirror) get z0 and a thin d or w. Leave out small clutter; keep what a camera would use to tell where it is. label each piece the way you'd name it on set ("the dining table", "Serge's bed"). landmark = true for the 4–10 big, recognisable things that tell you which way a camera faces (beds, a fireplace, a counter, a big window wall piece).
+materials (floor, wall, each piece): pick the nearest from the list.
+lighting: interior (lamps), day (sun through the windows), night, overcast, dawn or dusk.
+ceiling: false only for a space with no ceiling in shot.
+outside: metres of walkable ground beyond each wall's OUTER face (S, N, W, E), so a character can start OUTSIDE a door and a camera can stand there. Give 3–6 m for every wall that has a door or window to the outdoors (an alley, a yard, a street, a deck) and 0 for walls that join other rooms or nothing. Never leave a door opening onto nothing. ground = the material of that outside ground (stone, asphalt, grass, sand…). Say what is outside in the wall names ("the alley door wall").
+
+Scale: if known_size is given in the brief, use exactly that room size and put everything where the plan shows it RELATIVE to the walls (fractions of the room), keeping furniture at its real size. Floor plans made by image generators place things well but are often NOT drawn to scale (a room can come out too square or too wide, beds too long): the photos show true proportions, so when plan and photos disagree on proportions, trust known_size, then the photos, and keep the plan's layout. Otherwise get scale from a dimension written on the plan, else from a door (0.8–0.9 m wide) or a bed, and say which in scaleBasis. Never invent a room that contradicts the plan; where the plan and photos disagree, follow the plan and say so in notes. Put every guess in assumptions (e.g. "ceiling height not shown; assumed 2.5 m"). layoutNote: 2–4 plain sentences on where everything is and which way it faces.
+
+EXTERIORS (streets, harbours, ship decks, rooftops, squares, fields): set kind = "exterior"; for an indoor room set kind = "interior" and give elevation 0, beyond = the ground material on every side, far = [], sun = {az: 0, el: 45}. Plans and maps are NORTH-UP unless a north arrow or the photos say otherwise (say which in scaleBasis); +y is north, +x east, so S is the bottom of the plan. An exterior is a walkable LOT: size.w (west → east) × size.d (south → north) in real metres (5–400 each; get scale from a labelled dimension, a car at ~4.5 m, a person at 1.7 m, a standard street ~12 m kerb to kerb, a ship's length), size.h = the highest camera that makes sense (usually 30). No walls, ceiling, openings or outside strip: openings = [], ceiling = false, outside all 0. walls = what lies beyond each edge ("the harbour mouth", "the old town"). floor = the lot's ground (concrete, asphalt, wood for a deck, stone). elevation = metres the lot sits above the ground/water around it (a ship deck 6–15, a rooftop = its height). beyond = the ground material out to the horizon past each edge (water, asphalt, grass, sand, concrete…). pieces = buildings, hulls, cranes, cars, containers, bollards, rails as boxes/cylinders, at real size and height (a 5-storey building ~16 m); they may stand outside the lot (terraces along a street). Put the 4–10 pieces a camera will use to tell direction in landmark = true. far = the 0–8 distant landmarks (a lighthouse, a skyline, a mountain, a bridge): bearing = compass degrees from the lot's centre (0 = north, 90 = east), dist = metres to it (30–20000), w = its width as seen, h = its height, material. lighting: day, dawn, dusk, night or overcast; sun = { az: compass degrees the sun is in (0 north, 90 east), el: degrees above the horizon } — read it from shadows and light in the photos (a low el for dawn/dusk).
+
+When the creator asks for a change to an existing draft, return the WHOLE draft with only that change (plus what it forces), keep every id, and say what you changed in reply. reply: 1–3 plain sentences. notes: doubts, conflicts, questions back.`;
+
+export const ROOM_SCHEMA = (materials) => ({
+  type: "object",
+  properties: {
+    reply: { type: "string" }, notes: { type: "array", items: { type: "string" } },
+    name: { type: "string" },
+    size: { type: "object", properties: { w: { type: "number" }, d: { type: "number" }, h: { type: "number" } }, required: ["w", "d", "h"], additionalProperties: false },
+    walls: { type: "object", properties: { S: { type: "string" }, N: { type: "string" }, W: { type: "string" }, E: { type: "string" } }, required: ["S", "N", "W", "E"], additionalProperties: false },
+    floor: { type: "string", enum: materials }, wall: { type: "string", enum: materials },
+    outside: { type: "object", properties: { S: { type: "number" }, N: { type: "number" }, W: { type: "number" }, E: { type: "number" } }, required: ["S", "N", "W", "E"], additionalProperties: false },
+    ground: { type: "string", enum: materials },
+    ceiling: { type: "boolean" }, lighting: { type: "string", enum: ["interior", "day", "night", "overcast", "dawn", "dusk"] },
+    kind: { type: "string", enum: ["interior", "exterior"] }, elevation: { type: "number" },
+    beyond: { type: "object", properties: { S: { type: "string", enum: materials }, N: { type: "string", enum: materials }, W: { type: "string", enum: materials }, E: { type: "string", enum: materials } }, required: ["S", "N", "W", "E"], additionalProperties: false },
+    sun: { type: "object", properties: { az: { type: "number" }, el: { type: "number" } }, required: ["az", "el"], additionalProperties: false },
+    far: { type: "array", items: { type: "object", properties: { id: { type: "string" }, label: { type: "string" }, bearing: { type: "number" }, dist: { type: "number" }, w: { type: "number" }, h: { type: "number" }, material: { type: "string", enum: materials } }, required: ["id", "label", "bearing", "dist", "w", "h", "material"], additionalProperties: false } },
+    openings: { type: "array", items: { type: "object", properties: {
+      id: { type: "string" }, kind: { type: "string", enum: ["door", "window", "opening"] }, wall: { type: "string", enum: ["S", "N", "W", "E"] },
+      from: { type: "number" }, to: { type: "number" }, height: { type: "number" }, sill: { type: "number" },
+      hinge: { type: "string", enum: ["W", "E", "S", "N"] }, swing: { type: "string", enum: ["in", "out"] }, open: { type: "number" }, label: { type: "string" },
+    }, required: ["id", "kind", "wall", "from", "to", "height", "sill", "hinge", "swing", "open", "label"], additionalProperties: false } },
+    pieces: { type: "array", items: { type: "object", properties: {
+      id: { type: "string" }, label: { type: "string" }, shape: { type: "string", enum: ["box", "cylinder"] },
+      x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, d: { type: "number" }, rot: { type: "number" }, z0: { type: "number" }, h: { type: "number" },
+      material: { type: "string", enum: materials }, landmark: { type: "boolean" },
+    }, required: ["id", "label", "shape", "x", "y", "w", "d", "rot", "z0", "h", "material", "landmark"], additionalProperties: false } },
+    layoutNote: { type: "string" }, scaleBasis: { type: "string" }, assumptions: { type: "array", items: { type: "string" } },
+  },
+  required: ["reply", "notes", "name", "kind", "size", "walls", "outside", "ground", "floor", "wall", "ceiling", "lighting", "elevation", "beyond", "sun", "far", "openings", "pieces", "layoutNote", "scaleBasis", "assumptions"],
+  additionalProperties: false,
+});
+
+// What Claude is given: the images (floor plan first), the location card's
+// continuity hold, the creator's note, the current draft and the conversation.
+export async function roomBrief(dir, session, message = "") {
+  const ep = await store.loadEpisode(dir);
+  const byId = new Map((ep.assets || []).map((a) => [a.id, a]));
+  const images = [];
+  if (session.sources.plan) images.push({ role: "floor plan", path: session.sources.plan, name: "the floor plan" });
+  for (const id of session.sources.images || []) {
+    const a = byId.get(id);
+    if (a && a.path) images.push({ role: "reference photo", path: a.path, name: `${a.name}${a.angle ? ` (${a.angle})` : ""}` });
+  }
+  const card = session.assetId ? byId.get(session.assetId) : null;
+  const brief = {
+    location: card ? { name: card.name, continuity_hold: usableHold(card.identityHold) || "" } : null,
+    images: images.map((im, i) => `Image ${i + 1}: ${im.role} — ${im.name}`),
+    known_size: session.sources.size || null,
+    creator_note: session.sources.note || "",
+    current_draft: session.draft || null,
+    conversation_so_far: (session.turns || []).slice(-8),
+    creator_says: message || (session.draft ? "" : "Draft the location from the floor plan and the photos."),
+  };
+  return { images, brief };
+}
+
+export async function draftRoom(dir, { session, message = "", materials, llm = DEFAULT_LLM }) {
+  const { images, brief } = await roomBrief(dir, session, message);
+  if (!images.length && !session.draft && !String(session.sources.note || "").trim())
+    throw Object.assign(new Error("add a floor plan, a reference image or a note first"), { status: 400 });
+  if (session.draft && !String(message || "").trim()) throw Object.assign(new Error("type what you want changed"), { status: 400 });
+  const content = [];
+  for (const [i, im] of images.entries()) {
+    const b = await imageBlock(im.path);
+    if (b) content.push({ type: "text", text: `Image ${i + 1} (${im.role}): ${im.name}` }, b);
+  }
+  content.push({ type: "text", text: JSON.stringify(brief, null, 2) });
+  const card = session.assetId ? ((await store.loadEpisode(dir)).assets || []).find((a) => a.id === session.assetId) : null;
+  const r = await charged(dir, `location draft ${card ? card.name : (session.draft && session.draft.name) || "new"}`, llm, () =>
+    callClaude(llm, { system: ROOM_SYSTEM, content, schema: ROOM_SCHEMA(materials), effort: "medium" }));
+  return { data: r.data, usd: r.usd, model: r.model, images: images.length };
 }
